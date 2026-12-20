@@ -138,7 +138,7 @@
  *  - LV_COLOR_FORMAT_ARGB8888
  *  - LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED
  */
-#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_XRGB8888
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
 
 /** 0: no adjustment, get the integer part of the result (round down)
  *  64: round up from x.75
@@ -150,6 +150,11 @@
 
 /** Default display refresh, input device read and animation step period. */
 #define LV_DEF_REFR_PERIOD 33
+
+/* The snow globe submits at most 128 small dirty rectangles per frame. Keep
+ * enough invalidation slots for two pending frames and prevent LVGL's
+ * full-screen fallback. */
+#define LV_INV_BUF_SIZE 320
 
 /** Used to initialize default sizes such as widget sizes and style paddings. */
 #define LV_DPI_DEF 130
@@ -1827,7 +1832,7 @@
  *  - LV_DISPLAY_RENDER_MODE_DIRECT: Direct mode
  *  - LV_DISPLAY_RENDER_MODE_FULL: Full mode
  */
-#define LV_SDL_RENDER_MODE LV_DISPLAY_RENDER_MODE_DIRECT
+#define LV_SDL_RENDER_MODE LV_DISPLAY_RENDER_MODE_PARTIAL
 
 /** Number of screen-sized buffers */
 #define LV_SDL_BUF_COUNT 1
@@ -2546,7 +2551,7 @@
  *============================================================================*/
 
 /** Build demos */
-#define LV_BUILD_DEMOS 1
+#define LV_BUILD_DEMOS 0
 
 #if LV_BUILD_DEMOS
 /** Benchmark demo

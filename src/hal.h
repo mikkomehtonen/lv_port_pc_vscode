@@ -12,6 +12,8 @@
 extern "C" {
 #endif
 
+#include <stddef.h>
+
 #include "lvgl/lvgl.h"
 
 /* Defaults for the 2.1-inch circular display. The LVGL Editor can override
@@ -33,6 +35,18 @@ extern "C" {
  * @return          the created display
  */
 lv_display_t * hal_init(int32_t hor_res, int32_t ver_res);
+
+/* Platform-owned memory and timing used by the shared application. Embedded
+ * ports can place the globe's large frame buffers in PSRAM here. */
+void * hal_alloc(size_t size);
+void hal_free(void * ptr);
+void hal_delay_ms(uint32_t ms);
+
+/* Board ports can forward a physical button from their input task. The
+ * callback is registered by the application and runs in the LVGL thread. */
+typedef void (*hal_button_callback_t)(void * user_data);
+void hal_set_button_callback(hal_button_callback_t callback, void * user_data);
+void hal_button_press(void);
 
 #ifdef __cplusplus
 } /*extern "C"*/

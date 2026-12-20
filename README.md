@@ -10,7 +10,7 @@ embedded GUIs without any hardware.
 - `configs/` – the configurations the LVGL Editor turns into `lv_conf.h`
 - `Kconfig` – LVGL's Kconfig plus the UI resolution, read by the LVGL Editor
 - `ui/` – export your UI from the LVGL Editor here
-- `src/` – `main.c` and the display/input setup
+- `src/` – C++ application, display/input setup, and snow globe mode
 - `.vscode/` – build, run and debug configuration
 
 ## Get the project
@@ -94,7 +94,7 @@ When you create a project with the LVGL Pro Editor, you pick a configuration and
 options, and the Editor overwrites `lv_conf.h` with them:
 
 - [`configs/sdl2.defconfig`](configs/sdl2.defconfig): SDL2 window. The default
-  `lv_conf.h` is this plus the fonts the widgets demo uses.
+  `lv_conf.h` uses RGB565 and partial rendering for the snow globe.
 - [`configs/windows.defconfig`](configs/windows.defconfig): LVGL's Win32 driver,
   Windows only.
 - [`configs/fragments/`](configs/fragments/): the options (logging, monitors,
@@ -102,8 +102,8 @@ options, and the Editor overwrites `lv_conf.h` with them:
 
 The window size is `UI_HOR_RES` × `UI_VER_RES`. The Editor writes them into
 `lv_conf.h` from the resolution you pick. Without them,
-[`src/hal.h`](src/hal.h) uses 360 × 360. Set `UI_ROUND` to `1` for a circular
-LVGL screen and, on Linux/X11, a circular SDL window.
+[`src/hal.h`](src/hal.h) uses 360 × 360. Set `UI_ROUND` to `1` for the circular
+snow-globe framebuffer and, on Linux/X11, a circular SDL window.
 
 ### Use the Win32 driver
 
@@ -118,15 +118,26 @@ To run on Windows without SDL2, change these three lines in `lv_conf.h`:
 `LV_USE_WINDOWS` is inside an `#if LV_USE_OS == LV_OS_WINDOWS` block, so it
 only takes effect together with `LV_USE_OS`.
 
+## Snow globe mode
+
+The default application starts a procedural Christmas snow globe with a cozy
+cabin, snowy pines, a night sky, and 64 independently moving snowflakes. A short
+mouse click, **Space**, or **Enter** starts a swirling storm that gradually settles
+back into gentle snowfall. There are no visible controls or debug overlays.
+
+The animation timer targets 30 FPS (33 ms). Two RGB565 frame buffers and all snow
+state are allocated during initialization; the animation tick does not allocate.
+`hal_alloc()` places the large buffers in PSRAM on ESP32-S3 ports. Board input
+tasks can call `hal_button_press()` to forward a physical button to the active
+display mode.
+
 ## Using your LVGL Editor UI
 
-Export C code from the LVGL Editor into the [`ui/`](ui/) folder. It is detected
-automatically and `main.c` calls `ui_init("A:ui")`. To show one of your screens, uncomment
-the `lv_screen_load(...)` example in [`src/main.c`](src/main.c) and put your
-screen's create function in it.
-See [using exported C code](https://lvgl.io/docs/pro/integration/using-exported-c-code).
-
-Until a UI is exported, the LVGL widgets demo runs.
+Export C code from the LVGL Editor into the [`ui/`](ui/) folder. Its library is
+detected and linked automatically. The default [`src/main.cpp`](src/main.cpp)
+starts the snow globe; to use an exported UI instead, call `ui_init("A:ui")` and
+load one of your screens in place of the snow-globe startup. See
+[using exported C code](https://lvgl.io/docs/pro/integration/using-exported-c-code).
 
 ## Support
 
