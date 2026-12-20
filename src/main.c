@@ -14,12 +14,17 @@
 #include "lvgl/demos/lv_demos.h"
 #endif
 
-/* The LVGL Editor writes the UI's resolution into lv_conf.h */
-#ifndef UI_HOR_RES
-#define UI_HOR_RES 800
-#endif
-#ifndef UI_VER_RES
-#define UI_VER_RES 480
+#if UI_ROUND
+static void set_round_screen(lv_obj_t * screen)
+{
+    lv_obj_set_style_radius(screen, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_clip_corner(screen, true, LV_PART_MAIN);
+}
+
+static void screen_loaded_cb(lv_event_t * e)
+{
+    set_round_screen(lv_event_get_param(e));
+}
 #endif
 
 #ifdef _WIN32
@@ -36,7 +41,11 @@ int main(void)
 
     /* Create the window and the input devices. Call it before lv_lock(): the
      * Win32 driver's window thread needs the lock while the window opens. */
-    hal_init(UI_HOR_RES, UI_VER_RES);
+    lv_display_t * disp = hal_init(UI_HOR_RES, UI_VER_RES);
+#if UI_ROUND
+    lv_display_add_event_cb(disp, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+    set_round_screen(lv_screen_active());
+#endif
 
     /* The Win32 driver runs its window on another thread, so build the UI
      * while holding the LVGL lock. Without an OS (SDL) this does nothing. */

@@ -4,6 +4,57 @@
 
 #include "hal.h"
 
+#if LV_USE_SDL && defined(HAS_X11_SHAPE)
+#include <SDL2/SDL_syswm.h>
+#include <X11/Xlib.h>
+#include <X11/extensions/shape.h>
+#include <math.h>
+#include <stdio.h>
+
+static void make_window_round(lv_display_t * disp, int32_t hor_res, int32_t ver_res)
+{
+    SDL_Window * window = lv_sdl_window_get_window(disp);
+    SDL_SysWMinfo wm_info;
+    SDL_VERSION(&wm_info.version);
+    if(!SDL_GetWindowWMInfo(window, &wm_info) || wm_info.subsystem != SDL_SYSWM_X11) {
+        fprintf(stderr, "Circular SDL window requires an X11 display\n");
+        return;
+    }
+
+    SDL_SetWindowBordered(window, SDL_FALSE);
+
+    XRectangle * rectangles = lv_malloc(ver_res * sizeof(*rectangles));
+    if(rectangles == NULL) {
+        fprintf(stderr, "Could not allocate the circular window shape\n");
+        return;
+    }
+
+    const double center_x = (hor_res - 1) / 2.0;
+    const double center_y = (ver_res - 1) / 2.0;
+    const double radius_x = hor_res / 2.0;
+    const double radius_y = ver_res / 2.0;
+    for(int32_t y = 0; y < ver_res; y++) {
+        double dy = (y - center_y) / radius_y;
+        double dx = radius_x * sqrt(1.0 - dy * dy);
+        int32_t x1 = (int32_t)ceil(center_x - dx);
+        int32_t x2 = (int32_t)floor(center_x + dx);
+        rectangles[y].x = x1;
+        rectangles[y].y = y;
+        rectangles[y].width = x2 - x1 + 1;
+        rectangles[y].height = 1;
+    }
+
+    Display * xdisplay = wm_info.info.x11.display;
+    Window xwindow = wm_info.info.x11.window;
+    XShapeCombineRectangles(xdisplay, xwindow, ShapeBounding, 0, 0, rectangles, ver_res,
+                            ShapeSet, Unsorted);
+    XShapeCombineRectangles(xdisplay, xwindow, ShapeInput, 0, 0, rectangles, ver_res,
+                            ShapeSet, Unsorted);
+    XFlush(xdisplay);
+    lv_free(rectangles);
+}
+#endif
+
 #if LV_USE_WINDOWS
 
 lv_display_t * hal_init(int32_t hor_res, int32_t ver_res)
@@ -39,6 +90,10 @@ lv_display_t * hal_init(int32_t hor_res, int32_t ver_res)
 lv_display_t * hal_init(int32_t hor_res, int32_t ver_res)
 {
     lv_display_t * disp = lv_sdl_window_create(hor_res, ver_res);
+
+#if UI_ROUND && defined(HAS_X11_SHAPE)
+    make_window_round(disp, hor_res, ver_res);
+#endif
 
     /* Keyboard and encoder-like input (Tab, arrows, Enter) navigate this group */
     lv_group_t * group = lv_group_create();

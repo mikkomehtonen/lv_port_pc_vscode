@@ -24,7 +24,8 @@ If you cloned without `--recursive`, run `git submodule update --init`.
 ## Dependencies
 
 You need **CMake** (≥ 3.16), a **C compiler**, **Python 3** and **SDL2**
-(not on Windows, see below). CMake runs a Python script from LVGL to read
+(not on Windows, see below). On Linux, circular SDL windows also use the X11
+and Xext development files when available. CMake runs a Python script from LVGL to read
 `lv_conf.h`. Without Python it still builds: CMake reads `lv_conf.h` with a
 simpler fallback and prints a warning.
 
@@ -101,7 +102,8 @@ options, and the Editor overwrites `lv_conf.h` with them:
 
 The window size is `UI_HOR_RES` × `UI_VER_RES`. The Editor writes them into
 `lv_conf.h` from the resolution you pick. Without them,
-[`src/main.c`](src/main.c) uses 800 × 480.
+[`src/hal.h`](src/hal.h) uses 360 × 360. Set `UI_ROUND` to `1` for a circular
+LVGL screen and, on Linux/X11, a circular SDL window.
 
 ### Use the Win32 driver
 

@@ -77,6 +77,20 @@ endif()
 
 add_subdirectory(lvgl)
 
+# X11's shape extension lets the SDL simulator use a circular window on Linux.
+# Keep the LVGL circular screen working if these optional development files are absent.
+set(HAS_X11_SHAPE 0)
+set(X11_SHAPE_LIBS "")
+if(UNIX AND NOT APPLE AND CONFIG_LV_USE_SDL)
+    find_package(X11 QUIET)
+    if(X11_FOUND AND X11_Xext_FOUND)
+        set(HAS_X11_SHAPE 1)
+        list(APPEND X11_SHAPE_LIBS X11::X11 X11::Xext)
+    else()
+        message(WARNING "X11/Xext was not found; the SDL window will remain rectangular")
+    endif()
+endif()
+
 set(BACKEND_LIBS "")
 if(CONFIG_LV_USE_WINDOWS)
   # LVGL's Win32 driver only needs the Win32 GDI libraries.
@@ -105,8 +119,8 @@ endif()
 #  Application
 # ---------------------------------------------------------------------------
 add_executable(${PROJECT_NAME} src/main.c src/hal.c)
-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR})
-target_link_libraries(${PROJECT_NAME} PRIVATE lvgl ${DEMO_LIBS} ${UI_LIB} ${BACKEND_LIBS})
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${X11_INCLUDE_DIR})
+target_link_libraries(${PROJECT_NAME} PRIVATE lvgl ${DEMO_LIBS} ${UI_LIB} ${BACKEND_LIBS} ${X11_SHAPE_LIBS})
 
 # Keep the exe in bin/, not bin/<config>/, where .vscode/launch.json expects it.
 set_target_properties(${PROJECT_NAME} PROPERTIES
@@ -114,6 +128,10 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 
 if(UI_LIB)
   target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_UI=1)
+endif()
+
+if(HAS_X11_SHAPE)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_X11_SHAPE=1)
 endif()
 
 if(WIN32)

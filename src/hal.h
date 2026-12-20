@@ -14,6 +14,18 @@ extern "C" {
 
 #include "lvgl/lvgl.h"
 
+/* Defaults for the 2.1-inch circular display. The LVGL Editor can override
+ * these values in lv_conf.h. */
+#ifndef UI_HOR_RES
+#define UI_HOR_RES 360
+#endif
+#ifndef UI_VER_RES
+#define UI_VER_RES 360
+#endif
+#ifndef UI_ROUND
+#define UI_ROUND 1
+#endif
+
 /**
  * Create the window and the mouse, mouse wheel and keyboard input devices.
  * @param hor_res   horizontal resolution in pixels
