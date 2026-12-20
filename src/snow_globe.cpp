@@ -127,7 +127,9 @@ bool SnowGlobeMode::initialize_scene()
     std::memcpy(frame_, background_, kFrameBytes);
     initialize_masks();
     initialize_flakes();
-    for(const Flake & flake : flakes_) draw_flake(flake);
+    for(const Flake & flake : flakes_) {
+        if(flake.opacity != 0) draw_flake(flake);
+    }
     return true;
 }
 
@@ -161,6 +163,15 @@ int16_t SnowGlobeMode::sine(int32_t index) const
 
 void SnowGlobeMode::initialize_flakes()
 {
+    /* Precompute the smoothstep decay once. Besides avoiding a 64-bit division
+     * in every animation tick, this keeps the integer curve monotonic. */
+    const int64_t duration_cubed = static_cast<int64_t>(kStormDuration) * kStormDuration * kStormDuration;
+    for(int32_t remaining = 0; remaining <= kStormDuration; ++remaining) {
+        const int64_t numerator = static_cast<int64_t>(remaining) * remaining *
+                                  (3 * kStormDuration - 2 * remaining) * kFixedOne;
+        storm_curve_[remaining] = static_cast<int16_t>(numerator / duration_cubed);
+    }
+
     for(int32_t i = 0; i < 256; ++i) {
         sine_[i] = static_cast<int16_t>(std::sin(i * 2.0 * 3.14159265358979323846 / 256.0) * 256.0);
     }
@@ -169,19 +180,24 @@ void SnowGlobeMode::initialize_flakes()
         Color{244, 248, 241}, Color{213, 232, 239}, Color{184, 216, 232}, Color{255, 239, 201}};
     for(int32_t i = 0; i < kFlakeCount; ++i) {
         Flake & flake = flakes_[i];
-        if(i < 24) {
+        /* Keep the original 64-flake calm population and its appearance. The
+         * additional storage repeats the same size/depth distribution for a
+         * varied, dense storm without changing the calm scene. */
+        const int32_t style_index = i < kCalmFlakeCount ?
+                                    i : (i - kCalmFlakeCount) % kCalmFlakeCount;
+        if(style_index < 24) {
             flake.size = 1;
             flake.depth = 0;
             flake.alpha = 75 + random() % 45;
             flake.fall_speed = 68 + random() % 30;
         }
-        else if(i < 44) {
+        else if(style_index < 44) {
             flake.size = 2;
             flake.depth = 1;
             flake.alpha = 125 + random() % 55;
             flake.fall_speed = 108 + random() % 42;
         }
-        else if(i < 58) {
+        else if(style_index < 58) {
             flake.size = 3;
             flake.depth = 2;
             flake.alpha = 175 + random() % 55;
@@ -196,6 +212,13 @@ void SnowGlobeMode::initialize_flakes()
         flake.phase = random() & 255;
         flake.sway = 8 + flake.depth * 5 + random() % 9;
         flake.color = pack_color(palette[random() % (sizeof(palette) / sizeof(palette[0]))]);
+        flake.turbulence_rate = 1 + flake.phase % 5;
+        flake.birth = i < kCalmFlakeCount ? 0 :
+                      (i - kCalmFlakeCount) * 12 / (kFlakeCount - kCalmFlakeCount);
+        flake.retire = i < kCalmFlakeCount ? 0 :
+                       8 + (i - kCalmFlakeCount) * 67 / (kFlakeCount - kCalmFlakeCount);
+        flake.opacity = i < kCalmFlakeCount ? 255 : 0;
+        flake.previous_opacity = flake.opacity;
 
         bool positioned = false;
         for(int attempt = 0; attempt < 32 && !positioned; ++attempt) {
@@ -222,9 +245,10 @@ void SnowGlobeMode::initialize_flakes()
     }
 }
 
-void SnowGlobeMode::respawn(Flake & flake)
+void SnowGlobeMode::respawn(Flake & flake, bool scattered)
 {
-    const int32_t y = kSnowTop + random() % 25;
+    const int32_t y = scattered ? kSnowTop + random() % (kSnowBottom - kSnowTop - 10) :
+                                  kSnowTop + random() % 25;
     flake.y = y * kFixedOne + kFixedOne / 2;
     bool positioned = false;
     for(int attempt = 0; attempt < 24 && !positioned; ++attempt) {
@@ -240,33 +264,112 @@ void SnowGlobeMode::respawn(Flake & flake)
     flake.vx = 0;
     flake.vy = flake.fall_speed;
     flake.phase = random() & 255;
+    flake.turbulence_rate = 1 + flake.phase % 5;
+}
+
+int32_t SnowGlobeMode::storm_strength() const
+{
+    if(storm_remaining_ <= 0) return 0;
+
+    /* Smoothstep gives a 10 second storm a gentle start and, most importantly,
+     * a zero-turbulence transition at the end. A repeated press can
+     * leave up to 12 seconds remaining, but never makes the strength exceed
+     * the original storm's strength. */
+    const int32_t remaining = std::min(storm_remaining_, kStormDuration);
+    return storm_curve_[remaining];
+}
+
+int32_t SnowGlobeMode::storm_opacity(int32_t index) const
+{
+    if(index < kCalmFlakeCount) return 255;
+    if(storm_remaining_ <= 0) return 0;
+
+    const Flake & flake = flakes_[index];
+    /* Extra flakes appear in a short staggered burst, then each fades over a
+     * different part of the final 2.5 seconds. This avoids a visible population
+     * switch when the storm returns to its original 64 calm flakes. */
+    int32_t opacity = (storm_age_ - flake.birth) * 255 / 6;
+    opacity = std::max(0, std::min(255, opacity));
+    if(flake.retire > 0 && storm_remaining_ < flake.retire) {
+        opacity = std::min(opacity, storm_remaining_ * 255 / flake.retire);
+    }
+    return opacity;
+}
+
+void SnowGlobeMode::launch_from_bottom(Flake & flake)
+{
+    int32_t x = kSceneCenterX;
+    int32_t y = kSnowBottom - 8;
+    for(int attempt = 0; attempt < 32; ++attempt) {
+        const int32_t candidate_x = 64 + random() % 232;
+        const int32_t candidate_y = 246 + random() % 34;
+        const int32_t dx = candidate_x - kSceneCenterX;
+        const int32_t dy = candidate_y - kSceneCenterY;
+        if(dx * dx + dy * dy <= (kSnowRadius - 8) * (kSnowRadius - 8)) {
+            x = candidate_x;
+            y = candidate_y;
+            break;
+        }
+    }
+    flake.x = x * kFixedOne + kFixedOne / 2;
+    flake.y = y * kFixedOne + kFixedOne / 2;
+    flake.vx = (static_cast<int32_t>(random() % 257) - 128) * 3;
+    flake.vy = -(160 + static_cast<int32_t>(random() % 321) + flake.depth * 35);
+    flake.phase = random() & 255;
+    flake.turbulence_rate = 1 + flake.phase % 5;
 }
 
 void SnowGlobeMode::update_flakes()
 {
     const int32_t wind = (sine((tick_count_ >> 2) & 255) * 18) >> 8;
+    const int32_t strength = storm_strength();
     const int32_t center_x = kSceneCenterX * kFixedOne;
     const int32_t center_y = kSceneCenterY * kFixedOne;
     const int32_t limit = kSnowRadius - 5;
+    const int32_t tick = static_cast<int32_t>(tick_count_);
 
-    for(Flake & flake : flakes_) {
+    for(int32_t i = 0; i < kFlakeCount; ++i) {
+        Flake & flake = flakes_[i];
         flake.previous_x = flake.draw_x;
         flake.previous_y = flake.draw_y;
+        flake.previous_opacity = flake.opacity;
+        flake.opacity = storm_opacity(i);
 
-        int32_t target_vx = wind + ((sine(tick_count_ + flake.phase) * flake.sway) >> 8);
+        int32_t target_vx = wind + ((sine(tick + flake.phase) * flake.sway) >> 8);
         int32_t target_vy = flake.fall_speed;
-        if(storm_ > 0) {
+        if(strength > 0) {
+            /* Suspend the snow while the storm is strong, then restore gravity
+             * smoothly as the turbulence fades. */
+            target_vy = (flake.fall_speed * (kFixedOne - strength)) >> 8;
             const int32_t dx = (flake.x - center_x) >> 8;
             const int32_t dy = (flake.y - center_y) >> 8;
-            const int32_t swirl = (storm_ * (6 + flake.depth * 2)) >> 8;
-            target_vx += -dy * swirl - ((dx * storm_) >> 8) +
-                         ((sine(tick_count_ + flake.phase) * storm_) >> 10);
-            target_vy += dx * swirl - ((dy * storm_) >> 8) - (storm_ >> 3) +
-                         ((sine(tick_count_ + flake.phase + 64) * storm_) >> 10);
+            const int32_t rate = flake.turbulence_rate;
+            const int32_t phase = flake.phase;
+
+            /* Each flake has its own frequencies, phases and depth-dependent
+             * response. The position-dependent flow changes with those phases,
+             * so this is turbulent motion rather than one rigid rotation. */
+            const int32_t gust_x = (sine(tick * rate + phase) * (150 + flake.depth * 55)) >> 8;
+            const int32_t gust_y = (sine(tick * (rate + 2) + phase + 73) *
+                                    (190 + flake.depth * 65)) >> 8;
+            const int32_t cross_x = (sine((tick >> 1) + phase + 117) * 130) >> 8;
+            const int32_t cross_y = (sine((tick >> 1) + phase + 181) * 160) >> 8;
+            const int32_t flow_x = (sine((tick >> 2) + phase + 32) *
+                                    (6 + flake.depth * 3)) >> 8;
+            const int32_t flow_y = (sine((tick >> 2) + phase + 160) *
+                                    (6 + flake.depth * 3)) >> 8;
+            target_vx += ((gust_x + cross_x) * strength) >> 8;
+            target_vy += ((gust_y + cross_y) * strength) >> 8;
+            target_vx += (dx * flow_x * strength) >> 10;
+            target_vy += (dy * flow_y * strength) >> 10;
+            target_vy -= (dy * strength) >> 8;
         }
 
-        flake.vx += (target_vx - flake.vx) >> 2;
-        flake.vy += (target_vy - flake.vy) >> 2;
+        const int32_t response = strength > 0 ? 3 : 2;
+        flake.vx += (target_vx - flake.vx) >> response;
+        flake.vy += (target_vy - flake.vy) >> response;
+        flake.vx = std::max(-1024, std::min(1024, flake.vx));
+        flake.vy = std::max(-1024, std::min(1024, flake.vy));
         flake.x += flake.vx;
         flake.y += flake.vy;
 
@@ -277,20 +380,12 @@ void SnowGlobeMode::update_flakes()
         const bool outside = dx * dx + dy * dy > limit * limit ||
                              pixel_y < kSnowTop || pixel_y > kSnowBottom;
         if(outside) {
-            if(storm_ <= 24) {
-                respawn(flake);
+            if(strength < 24) {
+                /* Calm weather recycles at the top. During the storm handoff,
+                 * scatter recycled flakes so a dense group does not form a clump. */
+                respawn(flake, storm_remaining_ > 0);
             }
             else {
-                if(pixel_y < kSnowTop) {
-                    flake.y = kSnowTop * kFixedOne;
-                    if(flake.vy < 0) flake.vy = -flake.vy;
-                }
-                if(pixel_y > kSnowBottom) {
-                    flake.y = kSnowBottom * kFixedOne;
-                    if(flake.vy > 0) flake.vy = -flake.vy;
-                }
-                pixel_x = flake.x >> 8;
-                pixel_y = flake.y >> 8;
                 dx = pixel_x - kSceneCenterX;
                 dy = pixel_y - kSceneCenterY;
                 const uint32_t distance_squared = dx * dx + dy * dy;
@@ -303,17 +398,41 @@ void SnowGlobeMode::update_flakes()
                     }
                     flake.vx = (-flake.vx) >> 1;
                     flake.vy = (-flake.vy) >> 1;
+                    flake.vx += (static_cast<int32_t>(random() % 65) - 32) * (strength >> 8);
+                }
+
+                pixel_x = flake.x >> 8;
+                pixel_y = flake.y >> 8;
+                if(pixel_y < kSnowTop) {
+                    flake.y = kSnowTop * kFixedOne;
+                    if(flake.vy < 0) {
+                        const int32_t bounce = (160 + static_cast<int32_t>(random() % 320)) * strength >> 8;
+                        flake.vy = std::max(64, bounce);
+                        flake.vx += (static_cast<int32_t>(random() % 129) - 64) * (strength >> 8);
+                    }
+                }
+                else if(pixel_y > kSnowBottom) {
+                    flake.y = kSnowBottom * kFixedOne;
+                    if(flake.vy > 0) {
+                        /* Snow hitting the bottom is lifted again with a new
+                         * direction, providing continuing bottom-up motion. */
+                        const int32_t lift = (160 + static_cast<int32_t>(random() % 240)) * strength >> 8;
+                        flake.vy = -std::max(64, lift);
+                        flake.vx += (static_cast<int32_t>(random() % 129) - 64) * (strength >> 8);
+                    }
                 }
             }
         }
-
+        flake.vx = std::max(-1024, std::min(1024, flake.vx));
+        flake.vy = std::max(-1024, std::min(1024, flake.vy));
         flake.draw_x = static_cast<int16_t>((flake.x >> 8) - flake.size / 2);
         flake.draw_y = static_cast<int16_t>((flake.y >> 8) - flake.size / 2);
     }
     ++tick_count_;
-    if(storm_ > 0) {
-        storm_ = (storm_ * 248) >> 8;
-        if(storm_ < 3) storm_ = 0;
+    if(storm_remaining_ > 0) {
+        if(storm_age_ < 64) ++storm_age_;
+        --storm_remaining_;
+        if(storm_remaining_ == 0) storm_age_ = 0;
     }
 }
 
@@ -337,7 +456,9 @@ void SnowGlobeMode::restore_flake(const Flake & flake, int16_t x, int16_t y)
 
 void SnowGlobeMode::draw_flake(const Flake & flake)
 {
+    if(flake.opacity == 0) return;
     const Color tint = unpack_color(flake.color);
+    const uint8_t alpha_scale = static_cast<uint8_t>((flake.alpha * flake.opacity + 127) / 255);
     for(int row = 0; row < flake.size; ++row) {
         const int32_t py = flake.draw_y + row;
         if(py < 0 || py >= kHeight) continue;
@@ -345,7 +466,7 @@ void SnowGlobeMode::draw_flake(const Flake & flake)
             const int32_t px = flake.draw_x + column;
             if(px < 0 || px >= kWidth) continue;
             const uint8_t mask = masks_[flake.size][row * flake.size + column];
-            const uint8_t alpha = static_cast<uint8_t>((mask * flake.alpha) / 255);
+            const uint8_t alpha = static_cast<uint8_t>((mask * alpha_scale) / 255);
             blend_pixel(&frame_[py * kWidth + px], tint, alpha);
         }
     }
@@ -379,9 +500,8 @@ void SnowGlobeMode::add_dirty(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
         return;
     }
 
-    /* This is only a defensive fallback; 64 flakes produce at most 128
-     * rectangles before merging. Bound the redraw instead of overflowing
-     * LVGL's invalidation buffer. */
+    /* This is only a defensive fallback for the 64 calm flakes (at most 128
+     * rectangles before merging). Storm frames use one bounded globe area. */
     uint8_t largest = 0;
     for(uint8_t i = 1; i < dirty_count_; ++i) {
         if(area_size(dirty_[i]) > area_size(dirty_[largest])) largest = i;
@@ -398,13 +518,33 @@ void SnowGlobeMode::submit_dirty_areas()
 void SnowGlobeMode::composite_flakes()
 {
     dirty_count_ = 0;
-    /* Restore every old sprite first, then paint every current sprite. This
-     * makes overlapping flakes deterministic and prevents restoration from
-     * erasing a neighboring flake. */
-    for(const Flake & flake : flakes_) restore_flake(flake, flake.previous_x, flake.previous_y);
-    for(const Flake & flake : flakes_) draw_flake(flake);
+    /* Restore every old visible sprite first, then paint every current sprite.
+     * This makes overlapping flakes deterministic and prevents restoration from
+     * erasing a neighboring flake. Invisible storage is still updated so a flake
+     * can fade in without a stale previous position. */
+    bool fading_out = false;
     for(const Flake & flake : flakes_) {
-        if(!flake_position_changed(flake)) continue;
+        if(flake.previous_opacity != 0) {
+            restore_flake(flake, flake.previous_x, flake.previous_y);
+            if(flake.opacity == 0) fading_out = true;
+        }
+    }
+    for(const Flake & flake : flakes_) draw_flake(flake);
+
+    if(storm_remaining_ > 0 || storm_was_active_ || fading_out) {
+        /* A dense storm crosses the whole globe every frame. One bounded
+         * invalidation is much cheaper than hundreds of tiny LVGL areas and
+         * also covers the final fade-out and the first calm handoff frame. */
+        const lv_area_t storm_area{28, 14, 332, 288};
+        lv_obj_invalidate_area(image_, &storm_area);
+        storm_was_active_ = storm_remaining_ > 0;
+        return;
+    }
+    storm_was_active_ = false;
+
+    for(const Flake & flake : flakes_) {
+        if(flake.previous_opacity == 0 && flake.opacity == 0) continue;
+        if(!flake_position_changed(flake) && flake.previous_opacity == flake.opacity) continue;
         add_dirty(flake.previous_x, flake.previous_y,
                   flake.previous_x + flake.size - 1, flake.previous_y + flake.size - 1);
         add_dirty(flake.draw_x, flake.draw_y,
@@ -422,10 +562,30 @@ void SnowGlobeMode::tick()
 
 void SnowGlobeMode::press()
 {
-    storm_ = 256;
-    for(Flake & flake : flakes_) {
-        flake.vx += (static_cast<int32_t>(random() % 129) - 64) * 2;
-        flake.vy -= 20 + random() % 40;
+    const bool new_storm = storm_remaining_ <= 0;
+    if(new_storm) {
+        storm_age_ = 0;
+        storm_remaining_ = kStormDuration;
+    }
+    else {
+        /* Each additional shake adds four seconds, up to twelve seconds of
+         * remaining motion. The age is retained so particles do not blink out
+         * and restart their fade-in on every press. */
+        storm_remaining_ = std::min(kMaxStormRemaining, storm_remaining_ + kStormExtension);
+    }
+
+    for(int32_t i = 0; i < kFlakeCount; ++i) {
+        Flake & flake = flakes_[i];
+        if(i % 3 == 0) {
+            launch_from_bottom(flake);
+        }
+        else {
+            flake.vx += (static_cast<int32_t>(random() % 257) - 128) * 2;
+            flake.vy -= (new_storm ? 160 : 64) +
+                        static_cast<int32_t>(random() % (new_storm ? 321 : 192));
+            flake.vx = std::max(-1024, std::min(1024, flake.vx));
+            flake.vy = std::max(-1024, std::min(1024, flake.vy));
+        }
     }
     if(timer_ != nullptr) lv_timer_ready(timer_);
 }

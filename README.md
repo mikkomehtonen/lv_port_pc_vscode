@@ -122,8 +122,10 @@ only takes effect together with `LV_USE_OS`.
 
 The default application starts a procedural Christmas snow globe with a cozy
 cabin, snowy pines, a night sky, and 64 independently moving snowflakes. A short
-mouse click, **Space**, or **Enter** starts a swirling storm that gradually settles
-back into gentle snowfall. There are no visible controls or debug overlays.
+mouse click, **Space**, or **Enter** starts a 10-second storm with up to 320
+snowflakes, bottom-up lift, and independent turbulent trajectories. The storm
+gradually settles back into gentle snowfall; repeated clicks prolong it. There
+are no visible controls or debug overlays.
 
 The animation timer targets 30 FPS (33 ms). Two RGB565 frame buffers and all snow
 state are allocated during initialization; the animation tick does not allocate.

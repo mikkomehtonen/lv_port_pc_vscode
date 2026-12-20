@@ -21,8 +21,12 @@ private:
     static constexpr int32_t kWidth = 360;
     static constexpr int32_t kHeight = 360;
     static constexpr int32_t kFixedOne = 256;
-    static constexpr int32_t kFlakeCount = 64;
-    static constexpr int32_t kMaxDirtyRects = kFlakeCount * 2;
+    static constexpr int32_t kCalmFlakeCount = 64;
+    static constexpr int32_t kFlakeCount = 320;
+    static constexpr int32_t kMaxDirtyRects = kCalmFlakeCount * 2;
+    static constexpr int32_t kStormDuration = 300;
+    static constexpr int32_t kMaxStormRemaining = 360;
+    static constexpr int32_t kStormExtension = 120;
     static constexpr int32_t kSceneCenterX = 180;
     static constexpr int32_t kSceneCenterY = 162;
     static constexpr int32_t kSnowRadius = 148;
@@ -42,6 +46,11 @@ private:
         uint8_t size = 1;
         uint8_t alpha = 255;
         uint8_t depth = 0;
+        uint8_t opacity = 255;
+        uint8_t previous_opacity = 255;
+        uint8_t birth = 0;
+        uint8_t retire = 0;
+        uint8_t turbulence_rate = 1;
         uint16_t color = 0;
     };
 
@@ -54,12 +63,15 @@ private:
     lv_image_dsc_t image_descriptor_{};
     Flake flakes_[kFlakeCount]{};
     int16_t sine_[256]{};
+    int16_t storm_curve_[kStormDuration + 1]{};
     uint8_t masks_[6][25]{};
     lv_area_t dirty_[kMaxDirtyRects]{};
     uint8_t dirty_count_ = 0;
     uint32_t tick_count_ = 0;
     uint32_t random_state_ = 0x6d2b79f5u;
-    int32_t storm_ = 0;
+    int32_t storm_age_ = 0;
+    int32_t storm_remaining_ = 0;
+    bool storm_was_active_ = false;
     bool created_ = false;
 
     static void timer_callback(lv_timer_t * timer);
@@ -70,7 +82,10 @@ private:
     void initialize_masks();
     uint32_t random();
     int16_t sine(int32_t index) const;
-    void respawn(Flake & flake);
+    void respawn(Flake & flake, bool scattered = false);
+    void launch_from_bottom(Flake & flake);
+    int32_t storm_strength() const;
+    int32_t storm_opacity(int32_t index) const;
     void update_flakes();
     void composite_flakes();
     void restore_flake(const Flake & flake, int16_t x, int16_t y);
