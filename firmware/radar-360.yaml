@@ -33,6 +33,9 @@ esphome:
     # The scene creates its LVGL image directly in C++; no image widget is
     # needed in YAML.
     - -DLV_USE_IMAGE=1
+    # Hold two calm frames of dirty rectangles (up to 256 areas) plus margin.
+    # The default 32 slots would turn calm partial redraws into full-screen ones.
+    - -DLV_INV_BUF_SIZE=320
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -153,6 +156,7 @@ display:
       - [0xEE]
 lvgl:
   id: radar_lvgl
+  rotation: 90
   displays:
     - radar_display
   # A quarter-screen draw buffer keeps memory use bounded while LVGL still

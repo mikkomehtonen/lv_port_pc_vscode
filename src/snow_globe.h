@@ -22,14 +22,17 @@ private:
     static constexpr int32_t kHeight = 360;
     static constexpr int32_t kFixedOne = 256;
     static constexpr int32_t kCalmFlakeCount = 64;
-    static constexpr int32_t kFlakeCount = 320;
-    static constexpr int32_t kMaxDirtyRects = kCalmFlakeCount * 2;
+    static constexpr int32_t kFlakeCount = 640;
+    /* Only calm frames use individual rectangles. Storm and fade-out frames
+     * submit one bounded globe area, so the extra storm flakes do not require
+     * a correspondingly large invalidation array. */
+    static constexpr int32_t kMaxCalmDirtyRects = kCalmFlakeCount * 2;
     static constexpr int32_t kStormDuration = 300;
     static constexpr int32_t kMaxStormRemaining = 360;
     static constexpr int32_t kStormExtension = 120;
     static constexpr int32_t kSceneCenterX = 180;
-    static constexpr int32_t kSceneCenterY = 162;
-    static constexpr int32_t kSnowRadius = 148;
+    static constexpr int32_t kSceneCenterY = 180;
+    static constexpr int32_t kSnowRadius = 179;
 
     struct Flake {
         int32_t x = 0;
@@ -65,7 +68,7 @@ private:
     int16_t sine_[256]{};
     int16_t storm_curve_[kStormDuration + 1]{};
     uint8_t masks_[6][25]{};
-    lv_area_t dirty_[kMaxDirtyRects]{};
+    lv_area_t dirty_[kMaxCalmDirtyRects]{};
     uint8_t dirty_count_ = 0;
     uint32_t tick_count_ = 0;
     uint32_t random_state_ = 0x6d2b79f5u;

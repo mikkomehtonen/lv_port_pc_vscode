@@ -206,9 +206,19 @@ public:
 
     void clear_clip() { clip_ = false; }
 
+    /* Used for the existing cabin/path artwork so its carefully composed
+     * shapes can be moved as a unit without another framebuffer. */
+    void set_offset(int x, int y)
+    {
+        offset_x_ = x;
+        offset_y_ = y;
+    }
+
 private:
     void blend(int x, int y, Color tint, int alpha = 255)
     {
+        x += offset_x_;
+        y += offset_y_;
         if(alpha <= 0 || x < 0 || y < 0 || x >= kWidth || y >= kHeight) return;
         if(clip_) {
             const int dx = x - clip_x_;
@@ -224,6 +234,8 @@ private:
     int clip_x_ = 0;
     int clip_y_ = 0;
     int clip_radius_ = 0;
+    int offset_x_ = 0;
+    int offset_y_ = 0;
 };
 
 uint32_t next_random(uint32_t & state)
@@ -237,15 +249,15 @@ uint32_t next_random(uint32_t & state)
 void draw_stars(Canvas & canvas)
 {
     uint32_t state = 0x91e10da5u;
-    for(int i = 0; i < 58; ++i) {
-        const int x = 24 + static_cast<int>(next_random(state) % 312);
-        const int y = 12 + static_cast<int>(next_random(state) % 190);
-        const int moon_dx = x - 267;
-        const int moon_dy = y - 76;
+    for(int i = 0; i < 78; ++i) {
+        const int x = 12 + static_cast<int>(next_random(state) % 336);
+        const int y = 8 + static_cast<int>(next_random(state) % 235);
+        const int moon_dx = x - 270;
+        const int moon_dy = y - 82;
         const int globe_dx = x - 180;
-        const int globe_dy = y - 162;
-        if(moon_dx * moon_dx + moon_dy * moon_dy < 34 * 34) continue;
-        if(globe_dx * globe_dx + globe_dy * globe_dy > 148 * 148) continue;
+        const int globe_dy = y - 180;
+        if(moon_dx * moon_dx + moon_dy * moon_dy < 38 * 38) continue;
+        if(globe_dx * globe_dx + globe_dy * globe_dy > 176 * 176) continue;
         const bool bright = i % 9 == 0;
         canvas.circle(x, y, bright ? 1.15 : 0.65,
                       bright ? color(225, 235, 218) : color(157, 190, 211),
@@ -259,64 +271,68 @@ void draw_stars(Canvas & canvas)
 
 void draw_moon(Canvas & canvas)
 {
-    canvas.radial_glow(267, 76,  70, color(112, 151, 177), 52);
-    canvas.circle(267, 76, 22.0, color(244, 231, 190));
-    canvas.circle(260, 69, 5.0, color(211, 207, 181), 32);
-    canvas.circle(274, 83, 7.0, color(205, 202, 178), 25);
-    canvas.circle(275, 65, 3.5, color(211, 207, 181), 28);
-    canvas.circle(258, 86, 3.0, color(211, 207, 181), 22);
-    canvas.arc(267, 76, 21.0, 195, 285, 1.2, color(255, 248, 213), 150);
+    canvas.radial_glow(270, 82, 78, color(112, 151, 177), 52);
+    canvas.circle(270, 82, 24.0, color(244, 231, 190));
+    canvas.circle(262, 74, 5.0, color(211, 207, 181), 32);
+    canvas.circle(278, 91, 7.0, color(205, 202, 178), 25);
+    canvas.circle(279, 70, 3.5, color(211, 207, 181), 28);
+    canvas.circle(260, 94, 3.0, color(211, 207, 181), 22);
+    canvas.arc(270, 82, 23.0, 195, 285, 1.2, color(255, 248, 213), 150);
 }
 
 void draw_mountains(Canvas & canvas)
 {
     const Point far[] = {
-        {15, 250}, {50, 218}, {75, 229}, {119, 174}, {151, 218},
-        {181, 190}, {214, 226}, {253, 181}, {286, 218}, {319, 193},
-        {348, 238}, {348, 307}, {15, 307}};
+        {0, 278}, {38, 238}, {70, 250}, {112, 196}, {151, 237},
+        {184, 211}, {218, 247}, {257, 202}, {292, 239}, {326, 211},
+        {360, 255}, {360, 340}, {0, 340}};
     canvas.polygon(far, sizeof(far) / sizeof(far[0]), color(43, 75, 99));
 
-    const Point far_cap_1[] = {{119, 174}, {101, 197}, {112, 191}, {119, 200}, {128, 190}, {138, 198}};
-    const Point far_cap_2[] = {{253, 181}, {235, 204}, {246, 198}, {253, 207}, {263, 197}, {273, 204}};
-    const Point far_cap_3[] = {{181, 190}, {166, 211}, {177, 205}, {183, 213}, {192, 204}, {199, 211}};
+    const Point far_cap_1[] = {{112, 196}, {94, 219}, {105, 213}, {112, 222}, {121, 212}, {131, 220}};
+    const Point far_cap_2[] = {{257, 202}, {239, 225}, {250, 219}, {257, 228}, {267, 218}, {277, 225}};
+    const Point far_cap_3[] = {{184, 211}, {169, 232}, {180, 226}, {186, 234}, {195, 225}, {202, 232}};
+    const Point far_cap_4[] = {{326, 211}, {311, 232}, {322, 226}, {328, 234}, {337, 225}, {344, 232}};
     canvas.polygon(far_cap_1, 6, color(145, 171, 185), 210);
     canvas.polygon(far_cap_2, 6, color(145, 171, 185), 210);
     canvas.polygon(far_cap_3, 6, color(145, 171, 185), 185);
+    canvas.polygon(far_cap_4, 6, color(145, 171, 185), 185);
 
     const Point middle[] = {
-        {15, 272}, {62, 235}, {95, 253}, {145, 211}, {184, 250},
-        {226, 220}, {267, 254}, {315, 226}, {348, 260}, {348, 318}, {15, 318}};
+        {0, 296}, {52, 263}, {91, 280}, {143, 238}, {184, 276},
+        {226, 246}, {269, 280}, {316, 252}, {360, 286}, {360, 350}, {0, 350}};
     canvas.polygon(middle, sizeof(middle) / sizeof(middle[0]), color(35, 70, 88));
-    const Point middle_cap[] = {{145, 211}, {125, 237}, {139, 229}, {146, 239}, {156, 228}, {165, 235}};
+    const Point middle_cap[] = {{143, 238}, {123, 264}, {137, 256}, {144, 266}, {154, 255}, {163, 262}};
     canvas.polygon(middle_cap, 6, color(157, 184, 194), 205);
-    const Point middle_cap_2[] = {{226, 220}, {208, 244}, {220, 237}, {227, 247}, {237, 236}, {246, 242}};
+    const Point middle_cap_2[] = {{226, 246}, {208, 270}, {220, 263}, {227, 273}, {237, 262}, {246, 268}};
     canvas.polygon(middle_cap_2, 6, color(157, 184, 194), 190);
 }
 
 void draw_ground(Canvas & canvas)
 {
     const Point back_hill[] = {
-        {15, 263}, {62, 248}, {111, 258}, {161, 241}, {211, 253},
-        {265, 238}, {315, 249}, {348, 242}, {348, 337}, {15, 337}};
+        {0, 292}, {55, 278}, {105, 288}, {157, 273}, {211, 285},
+        {265, 270}, {318, 282}, {360, 274}, {360, 360}, {0, 360}};
     canvas.polygon(back_hill, sizeof(back_hill) / sizeof(back_hill[0]), color(164, 193, 205));
     const Point front_hill[] = {
-        {15, 286}, {70, 269}, {125, 282}, {181, 263}, {237, 278},
-        {292, 260}, {348, 273}, {348, 342}, {15, 342}};
+        {0, 319}, {66, 302}, {124, 315}, {181, 296}, {237, 311},
+        {292, 293}, {360, 306}, {360, 360}, {0, 360}};
     canvas.polygon(front_hill, sizeof(front_hill) / sizeof(front_hill[0]), color(211, 226, 230));
-    canvas.line({18, 286}, {70, 269}, 2.0, color(137, 174, 193), 100);
-    canvas.line({70, 269}, {125, 282}, 2.0, color(137, 174, 193), 80);
-    canvas.line({181, 263}, {237, 278}, 2.0, color(137, 174, 193), 85);
-    canvas.line({292, 260}, {348, 273}, 2.0, color(137, 174, 193), 85);
+    canvas.line({2, 319}, {66, 302}, 2.0, color(137, 174, 193), 100);
+    canvas.line({66, 302}, {124, 315}, 2.0, color(137, 174, 193), 80);
+    canvas.line({181, 296}, {237, 311}, 2.0, color(137, 174, 193), 85);
+    canvas.line({292, 293}, {358, 306}, 2.0, color(137, 174, 193), 85);
 }
 
 void draw_path(Canvas & canvas)
 {
+    canvas.set_offset(-5, 28);
     const Point path[] = {{183, 275}, {198, 275}, {222, 329}, {148, 329}};
     canvas.polygon(path, 4, color(142, 174, 190), 150);
     const Point path_center[] = {{187, 277}, {195, 277}, {208, 329}, {163, 329}};
     canvas.polygon(path_center, 4, color(218, 231, 233), 220);
     canvas.ellipse(177, 294, 4.0, 2.0, color(151, 181, 195), 100);
     canvas.ellipse(197, 305, 4.5, 2.2, color(151, 181, 195), 90);
+    canvas.set_offset(0, 0);
 }
 
 void draw_distant_pine(Canvas & canvas, int cx, int base_y, int height, int width)
@@ -335,12 +351,12 @@ void draw_distant_pine(Canvas & canvas, int cx, int base_y, int height, int widt
 
 void draw_distant_trees(Canvas & canvas)
 {
-    draw_distant_pine(canvas,  40, 263,  40, 25);
-    draw_distant_pine(canvas, 91, 264, 52, 29);
-    draw_distant_pine(canvas, 126, 257, 39, 23);
-    draw_distant_pine(canvas, 239, 255, 42, 24);
-    draw_distant_pine(canvas, 282, 263, 54, 30);
-    draw_distant_pine(canvas, 326, 265, 43, 25);
+    draw_distant_pine(canvas,  28, 292,  48, 28);
+    draw_distant_pine(canvas,  88, 294,  58, 31);
+    draw_distant_pine(canvas, 129, 288,  44, 24);
+    draw_distant_pine(canvas, 239, 286,  46, 25);
+    draw_distant_pine(canvas, 282, 294,  60, 32);
+    draw_distant_pine(canvas, 337, 296,  50, 27);
 }
 
 void draw_pine(Canvas & canvas, int cx, int base_y, int height, int width)
@@ -395,13 +411,19 @@ void draw_pine(Canvas & canvas, int cx, int base_y, int height, int width)
 
 void draw_foreground_trees(Canvas & canvas)
 {
-    draw_pine(canvas, 66, 291, 150, 100);
-    draw_pine(canvas, 306, 294, 160, 104);
-    draw_pine(canvas, 119, 276, 78, 50);
+    draw_pine(canvas,  54, 326, 190, 116);
+    draw_pine(canvas, 310, 328, 202, 120);
+    draw_pine(canvas, 111, 306,  94,  58);
+    draw_pine(canvas, 253, 304,  82,  52);
 }
 
 void draw_cabin(Canvas & canvas)
 {
+    /* Keep the original cabin artwork intact, but place it lower in the
+     * expanded landscape. The offset is applied while blending, not by a
+     * temporary full-screen image. */
+    canvas.set_offset(-5, 28);
+
     /* Chimney smoke is deliberately soft and sparse, like a small painted
      * illustration rather than a particle effect. */
     canvas.line({218, 199}, {224, 184}, 5.0, color(137, 159, 171), 38);
@@ -475,10 +497,12 @@ void draw_cabin(Canvas & canvas)
         canvas.circle(lights[i].x, lights[i].y, 4.0, light_colors[i],  30);
         canvas.circle(lights[i].x, lights[i].y, 1.7, light_colors[i], 245);
     }
+    canvas.set_offset(0, 0);
 }
 
 void draw_ground_details(Canvas & canvas)
 {
+    canvas.set_offset(-5, 28);
     canvas.ellipse(111, 288, 24.0, 6.0, color(233, 240, 238), 180);
     canvas.ellipse(263, 286, 27.0, 6.0, color(233, 240, 238), 170);
     canvas.ellipse(67, 296, 30.0, 7.0, color(229, 238, 237), 160);
@@ -488,51 +512,17 @@ void draw_ground_details(Canvas & canvas)
         const int y = 268 + (i * 17) %  30;
         canvas.circle(x, y, 0.8, color(248, 248, 232), 150);
     }
+    canvas.set_offset(0, 0);
 }
 
 void draw_glass(Canvas & canvas)
 {
-    canvas.ring(180, 162, 164, 8.0, color(2, 7, 14), 235);
-    canvas.ring(180, 162, 158, 3.0, color(104, 141, 160), 135);
-    canvas.ring(180, 162, 154, 2.0, color(13, 31, 48), 220);
-    canvas.arc(180, 162, 160, 188, 286, 2.2, color(184, 218, 229), 155);
-    canvas.arc(180, 162, 150, 202, 256, 1.2, color(225, 241, 240), 90);
-    canvas.arc(180, 162, 160, 18, 67, 1.8, color(110, 153, 177), 80);
-    canvas.arc(180, 162, 151, 28, 53, 1.0, color(184, 211, 219), 55);
-}
-
-void draw_base(Canvas & canvas)
-{
-    canvas.ellipse(180, 352, 103.0, 10.0, color(1, 5, 11), 190);
-    const Point body[] = {{ 75, 306}, {285, 306}, {260, 352}, {100, 352}};
-    canvas.polygon(body, 4, color(50, 31, 29));
-    const Point body_light[] = {{86, 315}, {274, 315}, {253, 345}, {107, 345}};
-    canvas.polygon(body_light, 4, color(78, 45, 36));
-    const Point lower_shade[] = {{107, 340}, {253, 340}, {260, 352}, {100, 352}};
-    canvas.polygon(lower_shade, 4, color(40, 27, 27));
-
-    const Point upper_band[] = {{75, 306}, {285, 306}, {281, 315}, {79, 315}};
-    canvas.polygon(upper_band, 4, color(155, 112, 60));
-    canvas.line({82, 308}, {278, 308}, 2.0, color(222, 178, 105), 210);
-    canvas.line({80, 314}, {280, 314}, 1.5, color(90, 62, 38), 220);
-    const Point lower_band[] = {{104, 341}, {256, 341}, {258, 349}, {102, 349}};
-    canvas.polygon(lower_band, 4, color(141, 99, 54));
-    canvas.line({108, 343}, {252, 343}, 1.5, color(211, 163, 90), 190);
-
-    /* A flat, beveled cap keeps the pedestal solid at small resolutions. */
-    const Point cap[] = {{78, 300}, {282, 300}, {285, 306}, {285, 312},
-                         {75, 312}, {75, 306}};
-    canvas.polygon(cap, 6, color(130, 91, 50));
-    canvas.line({82, 302}, {278, 302}, 2.0, color(222, 178, 105), 220);
-    canvas.line({78, 310}, {282, 310}, 1.5, color(90, 62, 38), 220);
-    canvas.ellipse(180, 350, 78.0, 8.0, color(40, 27, 26), 180);
-
-    /* An embossed snowflake, rather than a label or a button. */
-    const Color emblem = color(198, 150, 87);
-    canvas.line({180, 321}, {180, 339}, 1.5, emblem, 190);
-    canvas.line({172, 325}, {188, 335}, 1.5, emblem, 190);
-    canvas.line({172, 335}, {188, 325}, 1.5, emblem, 190);
-    canvas.circle(180, 330, 2.0, color(226, 182, 112), 190);
+    /* The physical bezel is the frame. Only a few faint, hairline reflections
+     * remain near the edge; there is no drawn wooden base or thick ring. */
+    canvas.arc(180, 180, 174, 190, 250, 1.2, color(184, 218, 229), 70);
+    canvas.arc(180, 180, 173, 198, 232, 0.8, color(225, 241, 240), 45);
+    canvas.arc(180, 180, 174, 12, 48, 1.0, color(110, 153, 177), 45);
+    canvas.arc(180, 180, 173, 28, 43, 0.8, color(184, 211, 219), 35);
 }
 
 } /* namespace */
@@ -541,12 +531,14 @@ void render_scene(uint16_t * pixels)
 {
     Canvas canvas(pixels);
     canvas.vertical_gradient(0, 0, 359, 359, color(3, 8, 18), color(8, 18, 31));
-    canvas.radial_glow(180, 160, 205, color(19, 42, 65), 35);
+    canvas.radial_glow(180, 180, 220, color(19, 42, 65), 35);
 
-    canvas.circle_clip(180, 162, 158);
-    canvas.vertical_gradient(0, 0, 359, 190, color(5, 17, 39), color( 20, 49, 79));
-    canvas.vertical_gradient(0, 190, 359, 302, color( 20, 49, 79), color( 90, 119, 134));
-    canvas.radial_glow(267, 76, 82, color(112, 151, 177), 42);
+    /* Use the whole circular panel for the winter scene. The outer bezel is
+     * supplied by the device, so the artwork stops at the display edge. */
+    canvas.circle_clip(180, 180, 180);
+    canvas.vertical_gradient(0, 0, 359, 250, color(5, 17, 39), color(20, 49, 79));
+    canvas.vertical_gradient(0, 250, 359, 360, color(20, 49, 79), color(90, 119, 134));
+    canvas.radial_glow(270, 82, 90, color(112, 151, 177), 42);
     draw_stars(canvas);
     draw_moon(canvas);
     draw_mountains(canvas);
@@ -559,7 +551,6 @@ void render_scene(uint16_t * pixels)
     canvas.clear_clip();
 
     draw_glass(canvas);
-    draw_base(canvas);
 
     /* Keep the unused corners dark even on a rectangular physical panel.
      * This is initialization-only work; moving snow stays inside the circle. */

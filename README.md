@@ -121,9 +121,10 @@ only takes effect together with `LV_USE_OS`.
 ## Snow globe mode
 
 The default application starts a procedural Christmas snow globe with a cozy
-cabin, snowy pines, a night sky, and 64 independently moving snowflakes. A short
-mouse click, **Space**, or **Enter** starts a 10-second storm with up to 320
-snowflakes, bottom-up lift, and independent turbulent trajectories. The storm
+cabin, snowy pines, a night sky, and 64 independently moving snowflakes. The
+landscape fills the circular display and uses the physical bezel as its frame.
+A short mouse click, **Space**, or **Enter** starts a 10-second storm with up to
+640 snowflakes, bottom-up lift, and independent turbulent trajectories. The storm
 gradually settles back into gentle snowfall; repeated clicks prolong it. There
 are no visible controls or debug overlays.
 
