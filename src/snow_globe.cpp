@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-#include "hal.h"
+#include "platform.h"
 
 namespace winter {
 namespace {
@@ -51,8 +51,8 @@ SnowGlobeMode::~SnowGlobeMode()
     if(timer_ != nullptr) lv_timer_delete(timer_);
     if(hit_area_ != nullptr) lv_obj_delete(hit_area_);
     if(image_ != nullptr) lv_obj_delete(image_);
-    hal_free(background_);
-    hal_free(frame_);
+    platform_free(background_);
+    platform_free(frame_);
 }
 
 bool SnowGlobeMode::create(lv_obj_t * parent)
@@ -113,11 +113,11 @@ bool SnowGlobeMode::create(lv_obj_t * parent)
 
 bool SnowGlobeMode::initialize_scene()
 {
-    background_ = static_cast<uint16_t *>(hal_alloc(kFrameBytes));
-    frame_ = static_cast<uint16_t *>(hal_alloc(kFrameBytes));
+    background_ = static_cast<uint16_t *>(platform_alloc(kFrameBytes));
+    frame_ = static_cast<uint16_t *>(platform_alloc(kFrameBytes));
     if(background_ == nullptr || frame_ == nullptr) {
-        hal_free(background_);
-        hal_free(frame_);
+        platform_free(background_);
+        platform_free(frame_);
         background_ = nullptr;
         frame_ = nullptr;
         return false;
@@ -289,7 +289,7 @@ int32_t SnowGlobeMode::storm_opacity(int32_t index) const
      * different part of the final 2.5 seconds. This avoids a visible population
      * switch when the storm returns to its original 64 calm flakes. */
     int32_t opacity = (storm_age_ - flake.birth) * 255 / 6;
-    opacity = std::max(0, std::min(255, opacity));
+    opacity = std::max<int32_t>(0, std::min<int32_t>(255, opacity));
     if(flake.retire > 0 && storm_remaining_ < flake.retire) {
         opacity = std::min(opacity, storm_remaining_ * 255 / flake.retire);
     }
@@ -368,8 +368,8 @@ void SnowGlobeMode::update_flakes()
         const int32_t response = strength > 0 ? 3 : 2;
         flake.vx += (target_vx - flake.vx) >> response;
         flake.vy += (target_vy - flake.vy) >> response;
-        flake.vx = std::max(-1024, std::min(1024, flake.vx));
-        flake.vy = std::max(-1024, std::min(1024, flake.vy));
+        flake.vx = std::max<int32_t>(-1024, std::min<int32_t>(1024, flake.vx));
+        flake.vy = std::max<int32_t>(-1024, std::min<int32_t>(1024, flake.vy));
         flake.x += flake.vx;
         flake.y += flake.vy;
 
@@ -407,7 +407,7 @@ void SnowGlobeMode::update_flakes()
                     flake.y = kSnowTop * kFixedOne;
                     if(flake.vy < 0) {
                         const int32_t bounce = (160 + static_cast<int32_t>(random() % 320)) * strength >> 8;
-                        flake.vy = std::max(64, bounce);
+                        flake.vy = std::max<int32_t>(64, bounce);
                         flake.vx += (static_cast<int32_t>(random() % 129) - 64) * (strength >> 8);
                     }
                 }
@@ -417,14 +417,14 @@ void SnowGlobeMode::update_flakes()
                         /* Snow hitting the bottom is lifted again with a new
                          * direction, providing continuing bottom-up motion. */
                         const int32_t lift = (160 + static_cast<int32_t>(random() % 240)) * strength >> 8;
-                        flake.vy = -std::max(64, lift);
+                        flake.vy = -std::max<int32_t>(64, lift);
                         flake.vx += (static_cast<int32_t>(random() % 129) - 64) * (strength >> 8);
                     }
                 }
             }
         }
-        flake.vx = std::max(-1024, std::min(1024, flake.vx));
-        flake.vy = std::max(-1024, std::min(1024, flake.vy));
+        flake.vx = std::max<int32_t>(-1024, std::min<int32_t>(1024, flake.vx));
+        flake.vy = std::max<int32_t>(-1024, std::min<int32_t>(1024, flake.vy));
         flake.draw_x = static_cast<int16_t>((flake.x >> 8) - flake.size / 2);
         flake.draw_y = static_cast<int16_t>((flake.y >> 8) - flake.size / 2);
     }
@@ -474,8 +474,8 @@ void SnowGlobeMode::draw_flake(const Flake & flake)
 
 void SnowGlobeMode::add_dirty(int32_t x1, int32_t y1, int32_t x2, int32_t y2)
 {
-    x1 = std::max(0, x1);
-    y1 = std::max(0, y1);
+    x1 = std::max<int32_t>(0, x1);
+    y1 = std::max<int32_t>(0, y1);
     x2 = std::min(kWidth - 1, x2);
     y2 = std::min(kHeight - 1, y2);
     if(x1 > x2 || y1 > y2) return;
@@ -583,8 +583,8 @@ void SnowGlobeMode::press()
             flake.vx += (static_cast<int32_t>(random() % 257) - 128) * 2;
             flake.vy -= (new_storm ? 160 : 64) +
                         static_cast<int32_t>(random() % (new_storm ? 321 : 192));
-            flake.vx = std::max(-1024, std::min(1024, flake.vx));
-            flake.vy = std::max(-1024, std::min(1024, flake.vy));
+            flake.vx = std::max<int32_t>(-1024, std::min<int32_t>(1024, flake.vx));
+            flake.vy = std::max<int32_t>(-1024, std::min<int32_t>(1024, flake.vy));
         }
     }
     if(timer_ != nullptr) lv_timer_ready(timer_);

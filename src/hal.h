@@ -1,8 +1,8 @@
 /**
  * @file hal.h
  *
- * Creates the simulator's display and input devices using SDL or LVGL's
- * Win32 driver, whichever the configuration enables.
+ * Simulator-owned display, input and timing setup. Shared application code
+ * uses platform.h for framebuffer allocation and does not depend on this HAL.
  */
 
 #ifndef HAL_H
@@ -36,17 +36,8 @@ extern "C" {
  */
 lv_display_t * hal_init(int32_t hor_res, int32_t ver_res);
 
-/* Platform-owned memory and timing used by the shared application. Embedded
- * ports can place the globe's large frame buffers in PSRAM here. */
-void * hal_alloc(size_t size);
-void hal_free(void * ptr);
+/* Simulator main-loop timing only. ESPHome owns its own LVGL execution loop. */
 void hal_delay_ms(uint32_t ms);
-
-/* Board ports can forward a physical button from their input task. The
- * callback is registered by the application and runs in the LVGL thread. */
-typedef void (*hal_button_callback_t)(void * user_data);
-void hal_set_button_callback(hal_button_callback_t callback, void * user_data);
-void hal_button_press(void);
 
 #ifdef __cplusplus
 } /*extern "C"*/

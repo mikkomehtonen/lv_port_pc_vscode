@@ -10,3 +10,7 @@ compile_commands.json
 
 # Dependencies LVGL fetches when they are not installed (e.g. SDL2)
 .deps/
+
+# Firmware related
+firmware/secrets.yaml
+firmware/.esphome/

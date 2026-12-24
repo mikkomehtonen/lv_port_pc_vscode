@@ -1,7 +1,7 @@
 #ifndef WINTER_DISPLAY_MODE_H
 #define WINTER_DISPLAY_MODE_H
 
-#include "lvgl/lvgl.h"
+#include <lvgl.h>
 
 namespace winter {
 

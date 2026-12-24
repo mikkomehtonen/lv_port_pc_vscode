@@ -129,9 +129,15 @@ are no visible controls or debug overlays.
 
 The animation timer targets 30 FPS (33 ms). Two RGB565 frame buffers and all snow
 state are allocated during initialization; the animation tick does not allocate.
-`hal_alloc()` places the large buffers in PSRAM on ESP32-S3 ports. Board input
-tasks can call `hal_button_press()` to forward a physical button to the active
-display mode.
+`platform_alloc()` places the large buffers in PSRAM on ESP32-S3 ports and uses
+the desktop heap in the simulator. The simulator forwards mouse, **Space**, and
+**Enter** input to the same display-mode action. ESPHome firmware maps the GPIO38
+short press to that action through its native LVGL keypad input.
+
+The ESPHome configuration is in [`firmware/radar-360.yaml`](firmware/radar-360.yaml).
+ESPHome owns LVGL initialization, the MIPI SPI display, input, and the main loop;
+the shared C++ application and snow-globe scene are included through
+`esphome.includes`.
 
 ## Using your LVGL Editor UI
 

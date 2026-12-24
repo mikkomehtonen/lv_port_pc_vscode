@@ -4,56 +4,16 @@
 
 #include "hal.h"
 
-#include <stdlib.h>
-
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(ESP_PLATFORM)
-#include "esp_heap_caps.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #else
 #include <unistd.h>
 #endif
-
-static hal_button_callback_t button_callback;
-static void * button_user_data;
-
-void hal_set_button_callback(hal_button_callback_t callback, void * user_data)
-{
-    button_callback = callback;
-    button_user_data = user_data;
-}
-
-void hal_button_press(void)
-{
-    if(button_callback != NULL) button_callback(button_user_data);
-}
-
-void * hal_alloc(size_t size)
-{
-#ifdef ESP_PLATFORM
-    return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#else
-    return malloc(size);
-#endif
-}
-
-void hal_free(void * ptr)
-{
-#ifdef ESP_PLATFORM
-    heap_caps_free(ptr);
-#else
-    free(ptr);
-#endif
-}
 
 void hal_delay_ms(uint32_t ms)
 {
 #ifdef _WIN32
     Sleep(ms);
-#elif defined(ESP_PLATFORM)
-    vTaskDelay(pdMS_TO_TICKS(ms));
 #else
     usleep(ms * 1000);
 #endif

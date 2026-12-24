@@ -122,6 +122,7 @@ add_executable(${PROJECT_NAME}
   src/main.cpp
   src/hal.c
   src/app.cpp
+  src/platform.cpp
   src/snow_globe.cpp
   src/scene.cpp)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${X11_INCLUDE_DIR})

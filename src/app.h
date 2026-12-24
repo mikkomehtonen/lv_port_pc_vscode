@@ -7,11 +7,12 @@ namespace winter {
 
 class Application {
 public:
-    bool start(DisplayMode & mode);
+    bool start(DisplayMode & mode, bool round_screen = true);
     void press();
 
 private:
     DisplayMode * mode_ = nullptr;
+    bool screen_callback_registered_ = false;
 };
 
 } /* namespace winter */

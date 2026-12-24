@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-#include "lvgl/lvgl.h"
+#include <lvgl.h>
 
 namespace winter {
 
