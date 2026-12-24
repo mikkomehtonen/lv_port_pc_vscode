@@ -151,6 +151,26 @@ else()
   target_link_libraries(${PROJECT_NAME} PRIVATE m pthread)
 endif()
 
+# Host-only generator for the ESP32's checked-in background asset. The normal
+# simulator and ESPHome builds do not need to regenerate it.
+add_executable(background_generator EXCLUDE_FROM_ALL
+  tools/generate_background.cpp
+  src/scene.cpp)
+target_include_directories(background_generator PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(background_generator PRIVATE lvgl)
+
+add_custom_target(generate_background
+  COMMAND $<TARGET_FILE:background_generator> ${CMAKE_SOURCE_DIR}/src/background.cpp
+  DEPENDS background_generator src/scene.cpp src/scene.h src/background.h
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+add_custom_target(check_background
+  COMMAND $<TARGET_FILE:background_generator> --check ${CMAKE_SOURCE_DIR}/src/background.cpp
+  DEPENDS background_generator src/scene.cpp src/scene.h src/background.h
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
 # Run from the project root so the "A:ui" asset path resolves to ui/.
 add_custom_target(run
   COMMAND $<TARGET_FILE:${PROJECT_NAME}>

@@ -6,6 +6,10 @@
 
 #include "platform.h"
 
+#ifdef ESP_PLATFORM
+#include "background.h"
+#endif
+
 namespace winter {
 namespace {
 
@@ -123,7 +127,13 @@ bool SnowGlobeMode::initialize_scene()
         return false;
     }
 
+#ifdef ESP_PLATFORM
+    static_assert(kFrameBytes == static_cast<int32_t>(kBackgroundBytes),
+                  "Framebuffer and background asset sizes must match");
+    std::memcpy(background_, kBackground, kBackgroundBytes);
+#else
     render_scene(background_);
+#endif
     std::memcpy(frame_, background_, kFrameBytes);
     initialize_masks();
     initialize_flakes();

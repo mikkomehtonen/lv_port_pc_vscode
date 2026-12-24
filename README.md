@@ -139,6 +139,27 @@ ESPHome owns LVGL initialization, the MIPI SPI display, input, and the main loop
 the shared C++ application and snow-globe scene are included through
 `esphome.includes`.
 
+### Embedded ESP32 background
+
+The ESP32 startup copies the checked-in [`src/background.cpp`](src/background.cpp)
+asset into the PSRAM background buffer instead of calling `render_scene()`.
+The 259200-byte, 360 × 360 RGB565 array is read-only flash data; the two large
+frame buffers remain in PSRAM. The simulator continues to call `render_scene()`
+directly, and no snowflake, input, display, or connectivity behavior changes.
+
+A normal ESPHome compile uses the checked-in asset and needs no separate asset
+step. After changing the scene or RGB565 packing in `scene.h/`, regenerate and
+verify the asset from the repository root with:
+
+```bash
+cmake --build build --target generate_background
+cmake --build build --target check_background
+```
+
+The host generator compiles the existing `src/scene.cpp`; it does not duplicate
+the artwork. `check_background` compares the checked-in file with a fresh render
+and validates the RGB565 low-byte-first packing using known colors.
+
 ## Using your LVGL Editor UI
 
 Export C code from the LVGL Editor into the [`ui/`](ui/) folder. Its library is

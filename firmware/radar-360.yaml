@@ -14,14 +14,16 @@ substitutions:
 esphome:
   name: ${name}
   includes:
-    # Shared application and scene implementation. Do not include the
-    # simulator main.cpp, hal.c or any SDL backend in this firmware.
+    # Shared application and color packing. Do not include the simulator
+    # main.cpp, hal.c or any SDL backend in this firmware. The ESP32 copies the
+    # checked-in background asset instead of compiling the host renderer.
     - ../src/app.cpp
     - ../src/app.h
+    - ../src/background.cpp
+    - ../src/background.h
     - ../src/display_mode.h
     - ../src/platform.cpp
     - ../src/platform.h
-    - ../src/scene.cpp
     - ../src/scene.h
     - ../src/snow_globe.cpp
     - ../src/snow_globe.h
@@ -168,7 +170,20 @@ lvgl:
   keypads:
     - enter: radar_button
   on_boot:
-    - lambda: 'radar360_initialize();'
+    - then:
+        - logger.log:
+            format: LVGL initialized
+            level: DEBUG
+        # Temporary hardware-test delay and diagnostics; keep for the next test.
+        - delay: 20s
+        - logger.log:
+            format: Starting snow globe
+            level: DEBUG
+        - lambda: |-
+            radar360_initialize();
+        - logger.log:
+            format: Snow globe initialization returned
+            level: DEBUG
 
 binary_sensor:
   - platform: gpio
