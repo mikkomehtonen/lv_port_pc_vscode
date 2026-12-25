@@ -494,7 +494,7 @@ void SpeedometerMode::add_needle_bands(const NeedleBandMask & bands, bool split_
             if(bands.x_band_y_min[band] > bands.x_band_y_max[band]) continue;
             const int32_t x1 = band * kNeedleBandPixels;
             const lv_area_t area{x1, bands.x_band_y_min[band],
-                                 std::min(x1 + kNeedleBandPixels - 1, 359),
+                                 std::min<int32_t>(x1 + kNeedleBandPixels - 1, 359),
                                  bands.x_band_y_max[band]};
             add_dirty(area);
         }
@@ -503,7 +503,7 @@ void SpeedometerMode::add_needle_bands(const NeedleBandMask & bands, bool split_
             const int32_t y1 = band * kNeedleBandPixels;
             const lv_area_t area{bands.y_band_x_min[band], y1,
                                  bands.y_band_x_max[band],
-                                 std::min(y1 + kNeedleBandPixels - 1, 359)};
+                                 std::min<int32_t>(y1 + kNeedleBandPixels - 1, 359)};
             add_dirty(area);
         }
     }
