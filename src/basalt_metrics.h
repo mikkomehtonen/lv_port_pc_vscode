@@ -29,6 +29,7 @@ struct BasaltSlotMetric {
     bool decoding = false;
     bool prefilling = false;
     bool idle = false;
+    bool thinking = false;
     float decode_tok_s = 0.0f;
 };
 
@@ -36,6 +37,8 @@ struct BasaltSlotsReading {
     BasaltSlotMetric slots[kBasaltMaxSlots]{};
     std::size_t count = 0;
     float decode_tok_s = 0.0f;
+    /* Aggregate every row, including rows beyond the fixed retention buffer. */
+    bool thinking = false;
 };
 
 /* One completed request from the metrics history. Rates are calculated from
@@ -58,6 +61,8 @@ struct BasaltRequestMeasurement {
 struct BasaltLiveMetrics {
     bool has_prefill_tok_s = false;
     double prefill_tok_s = 0.0;
+    /* Basalt currently reports this for the newest active request only. */
+    bool thinking = false;
 };
 
 /* Parse only the fields used by the instrument. Unknown JSON values are

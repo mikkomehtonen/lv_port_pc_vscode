@@ -330,6 +330,102 @@ void test_numeric_capacity_saturates_and_fits_wells()
            "prefill digits did not saturate at the display capacity");
 }
 
+void test_thinking_light_breathes_and_restores_unlit_artwork()
+{
+    TestProvider provider;
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    winter::render_instrument_scene(mode.background_);
+    std::memcpy(mode.frame_, mode.background_, mode.kFrameBytes);
+    mode.startup_active_ = false;
+
+    expect(winter::instrument_text_width("THINK", winter::kInstrumentThinkingLightTextScale) == 58,
+           "THINK label geometry changed unexpectedly");
+    mode.render_thinking_light(true);
+    expect(std::memcmp(mode.frame_, mode.background_, mode.kFrameBytes) == 0,
+           "initial unlit warning light did not preserve the baked artwork");
+
+    provider.sample = {250.0f, 0.0f, true};
+    uint8_t previous = 0;
+    bool saw_illumination = false;
+    bool saw_breathing = false;
+    for(int frame = 0; frame < 180; ++frame) {
+        mode.advance();
+        mode.render_thinking_light();
+        saw_illumination = saw_illumination || mode.drawn_thinking_intensity_ != 0;
+        saw_breathing = saw_breathing ||
+                        (previous != 0 && mode.drawn_thinking_intensity_ != previous);
+        previous = mode.drawn_thinking_intensity_;
+    }
+    expect(saw_illumination && saw_breathing,
+           "active THINK lamp did not illuminate with a breathing intensity");
+    bool changed_pixel = false;
+    const winter::InstrumentRect & well = winter::kInstrumentThinkingLightWell;
+    for(int y = well.y; y < well.y + well.height; ++y) {
+        for(int x = well.x; x < well.x + well.width; ++x) {
+            const int pixel = y * 360 + x;
+            changed_pixel = changed_pixel || mode.frame_[pixel] != mode.background_[pixel];
+        }
+    }
+    expect(changed_pixel, "THINK illumination did not change the warning-light well");
+
+    provider.sample.thinking = false;
+    for(int frame = 0; frame < 240; ++frame) {
+        mode.advance();
+        mode.render_thinking_light();
+    }
+    expect(mode.drawn_thinking_intensity_ == 0,
+           "inactive THINK lamp did not return to zero intensity");
+    expect(std::memcmp(mode.frame_, mode.background_, mode.kFrameBytes) == 0,
+           "turning THINK off did not restore the exact unlit artwork");
+}
+
+void test_thinking_light_composites_over_needle()
+{
+    TestProvider provider;
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    winter::render_instrument_scene(mode.background_);
+    std::memcpy(mode.frame_, mode.background_, mode.kFrameBytes);
+    mode.startup_active_ = false;
+
+    /* At 150 tok/s the needle crosses the upper-left warning-light well. */
+    mode.needle_value_ = 150.0f;
+    mode.drawn_needle_value_ = -1.0f;
+    mode.render_needle();
+    const std::vector<uint16_t> needle_only(mode.frame_, mode.frame_ + 360 * 360);
+    mode.thinking_illumination_ = 1.0f;
+    mode.render_thinking_light(true);
+
+    bool preserved_needle = false;
+    bool drew_light = false;
+    const winter::InstrumentRect & well = winter::kInstrumentThinkingLightWell;
+    for(int y = well.y; y < well.y + well.height; ++y) {
+        for(int x = well.x; x < well.x + well.width; ++x) {
+            const int pixel = y * 360 + x;
+            if(needle_only[pixel] == mode.background_[pixel]) continue;
+            preserved_needle = preserved_needle || mode.frame_[pixel] == needle_only[pixel];
+            drew_light = drew_light || mode.frame_[pixel] != needle_only[pixel];
+        }
+    }
+    expect(preserved_needle && drew_light,
+           "warning-light compositing erased the needle or failed to draw the lamp");
+
+    /* Moving the needle away must restore the well to background plus light. */
+    mode.needle_value_ = 250.0f;
+    mode.render_needle();
+    mode.render_thinking_light(true);
+    std::vector<uint16_t> expected(mode.background_, mode.background_ + 360 * 360);
+    winter::instrument_draw_thinking_light(expected.data(), mode.background_, 255);
+    for(int y = well.y; y < well.y + well.height; ++y) {
+        for(int x = well.x; x < well.x + well.width; ++x) {
+            const int pixel = y * 360 + x;
+            expect(mode.frame_[pixel] == expected[pixel],
+                   "moving the needle left stale pixels in the warning-light well");
+        }
+    }
+}
+
 void expect_display_matches(lv_display_t * display, SpeedometerMode & mode, int frame)
 {
     lv_refr_now(display);
@@ -361,6 +457,10 @@ void test_display_invalidation_preserves_every_frame()
     for(int frame = 0; frame < 300; ++frame) {
         if(frame == 150)
             provider.set_scenario(SimulatedMetricsProvider::Scenario::Maximum);
+        if(frame == 210)
+            provider.set_scenario(SimulatedMetricsProvider::Scenario::Thinking);
+        if(frame == 280)
+            provider.set_scenario(SimulatedMetricsProvider::Scenario::Idle);
         mode.tick();
         expect_display_matches(display, mode, frame);
     }
@@ -383,6 +483,8 @@ int main()
         test_numeric_update_leaves_unchanged_well_untouched();
         test_digital_readings_exceed_scale_maximums();
         test_numeric_capacity_saturates_and_fits_wells();
+        test_thinking_light_breathes_and_restores_unlit_artwork();
+        test_thinking_light_composites_over_needle();
         test_display_invalidation_preserves_every_frame();
         std::cout << "speedometer tests passed\n";
         return 0;

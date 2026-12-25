@@ -25,6 +25,7 @@ void select_metrics_scenario(winter::SimulatedMetricsProvider & provider)
     else if(std::strcmp(scenario, "prefill") == 0) provider.set_scenario(Scenario::Prefill);
     else if(std::strcmp(scenario, "both") == 0) provider.set_scenario(Scenario::Both);
     else if(std::strcmp(scenario, "maximum") == 0) provider.set_scenario(Scenario::Maximum);
+    else if(std::strcmp(scenario, "thinking") == 0) provider.set_scenario(Scenario::Thinking);
 }
 
 bool environment_u32(const char * name, std::uint32_t & value)

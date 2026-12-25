@@ -20,7 +20,8 @@ public:
         Decode,
         Prefill,
         Both,
-        Maximum
+        Maximum,
+        Thinking
     };
 
     SimulatedMetricsProvider() = default;
@@ -61,6 +62,8 @@ private:
     float prefill_remaining_ = 0.0f;
     float pending_prefill_delay_ = -1.0f;
     bool decode_after_prefill_ = false;
+    bool thinking_ = false;
+    float thinking_remaining_ = 0.0f;
 
     float decode_level_ = 0.0f;
     float prefill_level_ = 0.0f;

@@ -8,6 +8,9 @@ namespace winter {
 struct MetricsSample {
     float decode_tok_s = 0;
     float prefill_tok_s = 0;
+    /* True while at least one observed active request is thinking. Providers
+     * clear this with the rest of a stale or invalidated sample. */
+    bool thinking = false;
 };
 
 /* Renderer-independent interface for real and simulated metrics sources.

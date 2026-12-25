@@ -55,6 +55,16 @@ constexpr int kInstrumentPrefillNumericY = 274;
 constexpr uint8_t kInstrumentDecodeNumericScale = 4;
 constexpr uint8_t kInstrumentPrefillNumericScale = 3;
 
+/* A small warning lamp sits in the upper-left gap between the 100 and 200
+ * marks. The baked artwork remains visible when the lamp is unlit. */
+constexpr int kInstrumentThinkingLightCenterX = 91;
+constexpr int kInstrumentThinkingLightCenterY = 120;
+constexpr int kInstrumentThinkingLightRadius = 6;
+constexpr int kInstrumentThinkingLightTextX = 106;
+constexpr int kInstrumentThinkingLightTextY = 113;
+constexpr uint8_t kInstrumentThinkingLightTextScale = 2;
+constexpr InstrumentRect kInstrumentThinkingLightWell{78, 108, 91, 25};
+
 /* Digital readings are not limited to the instrument scale: an out-of-scale
  * measurement is a valid reading. Only the fixed wells limit the digits, and
  * at the baked numeric scales six glyphs are the widest string that fits
@@ -115,6 +125,15 @@ void instrument_restore_hub(uint16_t * frame, const uint16_t * background);
  * earlier segments use cyan. Invalid indices are ignored. */
 void instrument_draw_prefill_segment(uint16_t * frame, uint8_t index,
                                      uint8_t intensity);
+
+/* Restore the warning-light well, then illuminate its violet lamp and THINK
+ * label. Intensity 0 restores the baked, visible unlit artwork exactly. */
+void instrument_draw_thinking_light(uint16_t * frame, const uint16_t * background,
+                                    uint8_t intensity);
+
+/* Draw only the illuminated lamp and label pixels, without restoring their
+ * well. The speedometer uses this above a recomposited needle. */
+void instrument_draw_thinking_light_overlay(uint16_t * frame, uint8_t intensity);
 
 /* Draw a bright-orange metallic needle of length 116 for a decode value. Draw
  * numeric values first, then draw the needle and its shadow above them, and

@@ -495,6 +495,32 @@ void instrument_draw_prefill_segment(uint16_t * frame, uint8_t index, uint8_t in
                geometry.end_degrees, rim, intensity);
 }
 
+void instrument_draw_thinking_light(uint16_t * frame, const uint16_t * background,
+                                    uint8_t intensity)
+{
+    if(frame == nullptr || background == nullptr) return;
+    instrument_restore_rect(frame, background, kInstrumentThinkingLightWell);
+    instrument_draw_thinking_light_overlay(frame, intensity);
+}
+
+void instrument_draw_thinking_light_overlay(uint16_t * frame, uint8_t intensity)
+{
+    if(frame == nullptr || intensity == 0) return;
+
+    Canvas canvas(frame);
+    const int cx = kInstrumentThinkingLightCenterX;
+    const int cy = kInstrumentThinkingLightCenterY;
+    canvas.circle(cx, cy, 11.0, color(91, 43, 176), intensity / 6);
+    canvas.circle(cx, cy, 8.0, color(126, 66, 238), intensity / 3);
+    canvas.circle(cx, cy, static_cast<double>(kInstrumentThinkingLightRadius),
+                  color(157, 91, 255), intensity);
+    canvas.circle(cx, cy, 4.0, color(190, 137, 255), intensity);
+    canvas.circle(cx - 2.0, cy - 2.0, 1.8, color(239, 218, 255), intensity);
+    const int label_alpha = 48 + static_cast<int>(intensity) * 207 / 255;
+    canvas.text(kInstrumentThinkingLightTextX, kInstrumentThinkingLightTextY, "THINK",
+                kInstrumentThinkingLightTextScale, color(190, 145, 255), label_alpha);
+}
+
 void instrument_draw_needle(uint16_t * frame, double value)
 {
     if(frame == nullptr || !std::isfinite(value)) return;
@@ -697,6 +723,22 @@ void render_instrument_scene(uint16_t * pixels)
     centered_text(canvas, "tok/s", kInstrumentCenterX, 248, 2, color(105, 155, 165), 235);
     centered_text(canvas, "PREFILL", kInstrumentCenterX, 264, 1, color(125, 145, 153), 235);
     centered_text(canvas, "tok/s", kInstrumentCenterX, 300, 2, color(105, 155, 165), 235);
+
+    /* Unlit THINK warning lamp in the upper-left gap. Runtime lighting
+     * recomposites this exact well above the needle before applying a restrained
+     * violet breath. */
+    canvas.circle(kInstrumentThinkingLightCenterX + 1.0,
+                  kInstrumentThinkingLightCenterY + 2.0, 9.0, color(1, 3, 6), 170);
+    canvas.circle(kInstrumentThinkingLightCenterX, kInstrumentThinkingLightCenterY, 7.0,
+                  color(54, 37, 70), 255);
+    canvas.circle(kInstrumentThinkingLightCenterX, kInstrumentThinkingLightCenterY, 5.5,
+                  color(28, 20, 40), 255);
+    canvas.circle(kInstrumentThinkingLightCenterX, kInstrumentThinkingLightCenterY, 4.0,
+                  color(35, 25, 49), 255);
+    canvas.circle(kInstrumentThinkingLightCenterX - 2.0,
+                  kInstrumentThinkingLightCenterY - 2.0, 1.5, color(70, 50, 88), 120);
+    canvas.text(kInstrumentThinkingLightTextX, kInstrumentThinkingLightTextY, "THINK",
+                kInstrumentThinkingLightTextScale, color(100, 78, 120), 245);
 
     centered_text(canvas, "RADAR 360", kInstrumentCenterX, 82, 2, color(75, 100, 110), 190);
     centered_text(canvas, "LLM THROUGHPUT", kInstrumentCenterX, 101, 1, color(62, 85, 94), 175);

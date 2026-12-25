@@ -25,6 +25,8 @@ void SimulatedMetricsProvider::reset()
     prefill_remaining_ = 0.0f;
     pending_prefill_delay_ = -1.0f;
     decode_after_prefill_ = false;
+    thinking_ = false;
+    thinking_remaining_ = 0.0f;
 
     decode_level_ = 0.0f;
     prefill_level_ = 0.0f;
@@ -70,19 +72,22 @@ void SimulatedMetricsProvider::apply_scenario_sample()
     switch(scenario_) {
     case Scenario::Natural:
     case Scenario::Idle:
-        sample_ = MetricsSample{0.0f, 0.0f};
+        sample_ = MetricsSample{0.0f, 0.0f, false};
         break;
     case Scenario::Decode:
-        sample_ = MetricsSample{250.0f, 0.0f};
+        sample_ = MetricsSample{250.0f, 0.0f, false};
         break;
     case Scenario::Prefill:
-        sample_ = MetricsSample{0.0f, 12000.0f};
+        sample_ = MetricsSample{0.0f, 12000.0f, false};
         break;
     case Scenario::Both:
-        sample_ = MetricsSample{250.0f, 12000.0f};
+        sample_ = MetricsSample{250.0f, 12000.0f, false};
         break;
     case Scenario::Maximum:
-        sample_ = MetricsSample{kMaxDecodeTokS, kMaxPrefillTokS};
+        sample_ = MetricsSample{kMaxDecodeTokS, kMaxPrefillTokS, false};
+        break;
+    case Scenario::Thinking:
+        sample_ = MetricsSample{250.0f, 0.0f, true};
         break;
     default:
         sample_ = MetricsSample{};
@@ -133,6 +138,13 @@ void SimulatedMetricsProvider::simulate_tick()
             decode_remaining_ -= kTickSeconds;
             if(decode_remaining_ < 0.0f) decode_remaining_ = 0.0f;
         }
+        if(thinking_remaining_ > 0.0f) {
+            thinking_remaining_ -= kTickSeconds;
+            if(thinking_remaining_ <= 0.0f) {
+                thinking_remaining_ = 0.0f;
+                thinking_ = false;
+            }
+        }
         if(prefill_remaining_ > 0.0f) {
             prefill_remaining_ -= kTickSeconds;
             if(prefill_remaining_ < 0.0f) prefill_remaining_ = 0.0f;
@@ -178,6 +190,8 @@ void SimulatedMetricsProvider::start_decode(bool allow_overlap)
     decode_after_prefill_ = false;
 
     decode_level_ = random_range(140.0f, 385.0f);
+    thinking_remaining_ = random_unit() < 0.78f ? random_range(0.65f, 2.20f) : 0.0f;
+    thinking_ = thinking_remaining_ > 0.0f;
     decode_noise_ = 0.0f;
     decode_peak_remaining_ = 0.0f;
     decode_peak_level_ = 0.0f;
@@ -227,6 +241,8 @@ void SimulatedMetricsProvider::enter_idle()
     prefill_remaining_ = 0.0f;
     pending_prefill_delay_ = -1.0f;
     decode_after_prefill_ = false;
+    thinking_ = false;
+    thinking_remaining_ = 0.0f;
     sample_ = MetricsSample{};
 
     /* Short tool gaps and longer idle periods alternate naturally. */
@@ -238,6 +254,7 @@ void SimulatedMetricsProvider::update_rates()
 {
     sample_.decode_tok_s = 0.0f;
     sample_.prefill_tok_s = 0.0f;
+    sample_.thinking = thinking_ && decode_remaining_ > 0.0f;
 
     if(decode_remaining_ > 0.0f) {
         decode_noise_ = clamp_value(decode_noise_ * 0.90f +

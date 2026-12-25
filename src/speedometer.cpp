@@ -118,7 +118,7 @@ bool area_contains(const lv_area_t & outer, const lv_area_t & inner)
 template<std::size_t Count>
 void fill_polygon(uint16_t * pixels, const Point (&points)[Count],
                   Color color, uint8_t alpha, PolygonMask * mask = nullptr,
-                  NeedleBandMask * bands = nullptr)
+                  NeedleBandMask * bands = nullptr, const lv_area_t * clip = nullptr)
 {
     static_assert(Count >= 3, "a polygon needs at least three points");
     if(alpha == 0) return;
@@ -132,7 +132,13 @@ void fill_polygon(uint16_t * pixels, const Point (&points)[Count],
         min_y = std::min(min_y, points[i].y);
         max_y = std::max(max_y, points[i].y);
     }
-    const lv_area_t area = clipped_area(min_x - 1.0f, min_y - 1.0f, max_x + 1.0f, max_y + 1.0f);
+    lv_area_t area = clipped_area(min_x - 1.0f, min_y - 1.0f, max_x + 1.0f, max_y + 1.0f);
+    if(clip != nullptr) {
+        area.x1 = std::max(area.x1, clip->x1);
+        area.y1 = std::max(area.y1, clip->y1);
+        area.x2 = std::min(area.x2, clip->x2);
+        area.y2 = std::min(area.y2, clip->y2);
+    }
     if(area.x1 > area.x2 || area.y1 > area.y2) return;
 
     /* Evaluate each polygon edge once per sub-row instead of once for every
@@ -273,6 +279,8 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     decode_reading_velocity_ = 0.0f;
     prefill_value_ = 0.0f;
     illumination_ = 0.0f;
+    thinking_illumination_ = 0.0f;
+    thinking_phase_ = 0.0f;
     tick_count_ = 0;
     startup_tick_ = 0;
     startup_active_ = true;
@@ -288,6 +296,7 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     reset_needle_bands(drawn_needle_bands_);
     drawn_decode_tenths_ = -1;
     drawn_prefill_value_ = -1;
+    drawn_thinking_intensity_ = 0;
     dirty_count_ = 0;
     std::memset(previous_segment_intensity_, 0, sizeof(previous_segment_intensity_));
     initialize_sine();
@@ -295,6 +304,7 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     render_numbers();
     render_needle();
     render_peak();
+    render_thinking_light(true);
     submit_dirty();
     const lv_area_t full_area{0, 0, kWidth - 1, kHeight - 1};
     lv_obj_invalidate_area(image_, &full_area);
@@ -369,6 +379,7 @@ void SpeedometerMode::update_startup()
     else phase = 1.0f - smooth_step((tick - 39.0f) / 32.0f);
     target_.decode_tok_s = kDecodeMaximum * phase;
     target_.prefill_tok_s = kPrefillMaximum * phase;
+    target_.thinking = false;
     ++startup_tick_;
     if(startup_tick_ >= kStartupTicks) {
         startup_active_ = false;
@@ -425,6 +436,26 @@ void SpeedometerMode::update_prefill(float target)
     if(std::fabs(target - prefill_value_) < 0.5f) prefill_value_ = target;
     const float desired_illumination = target > 0.0f ? 1.0f : 0.0f;
     illumination_ += (desired_illumination - illumination_) * 0.08f;
+}
+
+void SpeedometerMode::update_thinking(bool active)
+{
+    float desired = 0.0f;
+    if(active) {
+        thinking_phase_ += kTickSeconds / kThinkingBreathSeconds;
+        if(thinking_phase_ >= 1.0f) thinking_phase_ -= 1.0f;
+        const float wave = 0.5f - 0.5f * std::cos(thinking_phase_ * 2.0f *
+                                                  static_cast<float>(kPi));
+        desired = 0.72f + 0.28f * wave;
+    }
+    else {
+        thinking_phase_ = 0.0f;
+    }
+
+    const float response = desired > thinking_illumination_ ? 0.22f : 0.12f;
+    thinking_illumination_ += (desired - thinking_illumination_) * response;
+    if(std::fabs(desired - thinking_illumination_) < 0.002f)
+        thinking_illumination_ = desired;
 }
 
 void SpeedometerMode::update_peak(float value)
@@ -634,7 +665,8 @@ void SpeedometerMode::render_arc_segments_in_area(const lv_area_t & area)
     }
 }
 
-void SpeedometerMode::draw_needle(float value, NeedleBandMask * bands)
+void SpeedometerMode::draw_needle(float value, NeedleBandMask * bands,
+                                  const lv_area_t * clip)
 {
     if(bands != nullptr) reset_needle_bands(*bands);
     const float angle = kGaugeStart + clamp_float(value, 0.0f, kDecodeMaximum) *
@@ -660,9 +692,9 @@ void SpeedometerMode::draw_needle(float value, NeedleBandMask * bands)
         {center.x + dx * (kNeedleLength - 7.0f) - px * 0.45f,
          center.y + dy * (kNeedleLength - 7.0f) - py * 0.45f},
         {center.x + dx * 5.0f - px * 1.1f, center.y + dy * 5.0f - py * 1.1f}};
-    fill_polygon(frame_, shadow, Color{0, 0, 0}, 190, nullptr, bands);
-    fill_polygon(frame_, body, Color{238, 82, 15}, 255, nullptr, bands);
-    fill_polygon(frame_, highlight, Color{255, 184, 60}, 255, nullptr, bands);
+    fill_polygon(frame_, shadow, Color{0, 0, 0}, 190, nullptr, bands, clip);
+    fill_polygon(frame_, body, Color{238, 82, 15}, 255, nullptr, bands, clip);
+    fill_polygon(frame_, highlight, Color{255, 184, 60}, 255, nullptr, bands, clip);
 }
 
 void SpeedometerMode::restore_needle(float value)
@@ -840,6 +872,33 @@ void SpeedometerMode::render_numbers()
     }
 }
 
+void SpeedometerMode::render_thinking_light(bool force)
+{
+    uint8_t intensity = 0;
+    if(thinking_illumination_ > 0.0f) {
+        const float scaled = clamp_float(thinking_illumination_ * 255.0f + 0.5f, 1.0f, 255.0f);
+        intensity = static_cast<uint8_t>(scaled);
+    }
+    /* An illuminated lamp is recomposited on every call because the needle
+     * may have moved even when the quantized brightness did not change. */
+    if(!force && intensity == 0 && drawn_thinking_intensity_ == 0) return;
+
+    const lv_area_t area{kInstrumentThinkingLightWell.x, kInstrumentThinkingLightWell.y,
+                         kInstrumentThinkingLightWell.x + kInstrumentThinkingLightWell.width - 1,
+                         kInstrumentThinkingLightWell.y + kInstrumentThinkingLightWell.height - 1};
+    /* The upper-left well can be crossed by the needle. Rebuild just this
+     * well with the needle below the warning light, rather than letting a
+     * needle move erase the lamp or leaving a rectangular hole in the needle. */
+    restore_area(area);
+    if(drawn_needle_value_ >= 0.0f &&
+       areas_overlap(needle_area(drawn_needle_value_), area)) {
+        draw_needle(drawn_needle_value_, nullptr, &area);
+    }
+    instrument_draw_thinking_light_overlay(frame_, intensity);
+    drawn_thinking_intensity_ = intensity;
+    add_dirty(area);
+}
+
 void SpeedometerMode::render_dynamic()
 {
     const bool arc_changed = render_arc();
@@ -860,6 +919,7 @@ void SpeedometerMode::advance()
     update_needle(target_.decode_tok_s);
     update_decode_reading(target_.decode_tok_s);
     update_prefill(target_.prefill_tok_s);
+    update_thinking(!startup_active_ && target_.thinking);
     if(!startup_active_) update_peak(target_.decode_tok_s);
     ++tick_count_;
     if(tick_count_ % kNumericIntervalTicks == 0) numeric_update_pending_ = true;
@@ -872,6 +932,10 @@ void SpeedometerMode::render_frame()
         render_numbers();
         numeric_update_pending_ = false;
     }
+    /* While thinking, recomposite the small well after every needle/number
+     * update so the lamp remains above the moving needle. */
+    render_thinking_light(thinking_illumination_ > 0.0f ||
+                          (!startup_active_ && target_.thinking));
     submit_dirty();
 }
 

@@ -75,6 +75,8 @@ void test_slots_parser()
            "idle slot contributed stale throughput");
     expect(reading.slots[1].decoding && reading.slots[2].decoding,
            "thinking and answering decode phases were not both accepted");
+    expect(reading.slots[1].thinking && reading.thinking && !reading.slots[2].thinking,
+           "per-slot thinking phase was not aggregated");
     expect(reading.slots[3].prefilling && reading.slots[4].prefilling &&
            reading.slots[0].idle && reading.slots[5].idle,
            "slot states were not classified");
@@ -113,13 +115,30 @@ void test_slots_parser()
     expect(winter::parse_basalt_slots(unused_fields, std::strlen(unused_fields), reading) &&
            reading.count == 1 && reading.slots[0].prefilling,
            "unused slot fields affected the reading");
+
+    const char * phase_variants =
+        "[{\"id\":1,\"state\":\"decoding\",\"tok_s\":1,\"phase\":\"Thinking\"},"
+        "{\"id\":2,\"state\":\"decoding\",\"tok_s\":1,\"phase\":null},"
+        "{\"id\":3,\"state\":\"decoding\",\"tok_s\":1,\"phase\":\"answering\"}]";
+    expect(winter::parse_basalt_slots(phase_variants, std::strlen(phase_variants), reading) &&
+           reading.slots[0].thinking && !reading.slots[1].thinking &&
+           !reading.slots[2].thinking && reading.thinking,
+           "phase null, capitalization, or non-thinking labels were mishandled");
+    const char * duplicate_phase =
+        "[{\"id\":1,\"state\":\"decoding\",\"tok_s\":1,\"phase\":\"thinking\",\"phase\":null}]";
+    expect(!winter::parse_basalt_slots(duplicate_phase, std::strlen(duplicate_phase), reading),
+           "duplicate phase field was accepted");
+    const char * invalid_phase =
+        "[{\"id\":1,\"state\":\"decoding\",\"tok_s\":1,\"phase\":{}}]";
+    expect(!winter::parse_basalt_slots(invalid_phase, std::strlen(invalid_phase), reading),
+           "non-string phase field was accepted");
 }
 
 void test_metrics_parser()
 {
     const char * json = R"json({
       "hardware": {"gpus": [{"name": "ignored", "value": 1}]},
-      "live": {"state": "reading", "prefill_tok_s_mean": 8123.5,
+      "live": {"state": "reading", "phase": "thinking", "prefill_tok_s_mean": 8123.5,
                "queue": [{"api": "x"}], "kv": {"used_tokens": 3}},
       "requests": [
         {"id": "r_1167", "prompt_tokens": 42, "reused": 0,
@@ -142,6 +161,7 @@ void test_metrics_parser()
     expect(count == 4, "metrics parser returned the wrong request count");
     expect(live.has_prefill_tok_s && live.prefill_tok_s == 8123.5,
            "the server-reported live prefill mean was not parsed");
+    expect(live.thinking, "the live thinking phase was not parsed");
     expect(requests[0].numeric_identity && requests[0].numeric_id == 1167,
            "numeric request ID was not retained");
     expect_near(requests[0].prefill_tok_s, 42.0f * 1000.0f / 103.8f, 0.01f,
@@ -161,14 +181,14 @@ void test_metrics_parser()
     BasaltLiveMetrics absent;
     expect(winter::parse_basalt_metrics(no_live, std::strlen(no_live), requests,
                                         winter::kBasaltMaxHistory, count, &absent) &&
-           count == 0 && !absent.has_prefill_tok_s,
+           count == 0 && !absent.has_prefill_tok_s && !absent.thinking,
            "a metrics document without a live section was rejected");
     const char * null_mean =
-        "{\"requests\": [], \"live\": {\"state\": \"reading\", \"prefill_tok_s_mean\": null}}";
+        "{\"requests\": [], \"live\": {\"state\": \"reading\", \"phase\": null, \"prefill_tok_s_mean\": null}}";
     expect(winter::parse_basalt_metrics(null_mean, std::strlen(null_mean), requests,
                                         winter::kBasaltMaxHistory, count, &absent) &&
-           !absent.has_prefill_tok_s,
-           "a null live mean was not treated as absent");
+           !absent.has_prefill_tok_s && !absent.thinking,
+           "a null live mean or phase was not treated as absent");
     const char * mean_key_absent =
         "{\"requests\": [], \"live\": {\"state\": \"reading\"}}";
     expect(winter::parse_basalt_metrics(mean_key_absent, std::strlen(mean_key_absent),
@@ -196,6 +216,8 @@ void test_metrics_parser()
         "{\"requests\": [], \"live\": {\"prefill_tok_s_mean\": 1,"
         " \"prefill_tok_s_mean\": 2}}",
         "{\"requests\": [], \"live\": {}, \"live\": {}}",
+        "{\"requests\": [], \"live\": {\"phase\":\"thinking\",\"phase\":null}}",
+        "{\"requests\": [], \"live\": {\"phase\":{}}}",
         "{\"requests\": [], \"live\": [1,2]}",
     };
     for(const char * text : malformed) {
@@ -326,6 +348,38 @@ void test_decode_prefill_concurrency_and_live_rate()
            "a slot prefill observation fabricated a prefill rate");
 }
 
+void test_thinking_aggregation_and_invalidation()
+{
+    BasaltMetricsState state;
+    BasaltSlotsReading slots;
+    slots.count = 2;
+    slots.slots[0].thinking = false;
+    slots.slots[1].thinking = true;
+    state.publish(slots, nullptr, 0, BasaltLiveMetrics{}, 0);
+    expect(state.sample(0).thinking, "a thinking slot did not light the generic sample");
+
+    slots = BasaltSlotsReading{};
+    BasaltLiveMetrics live;
+    live.thinking = true;
+    state.publish(slots, nullptr, 0, live, 100);
+    expect(state.sample(100).thinking, "the live-phase fallback did not light the sample");
+
+    live.thinking = false;
+    state.publish(slots, nullptr, 0, live, 200);
+    expect(!state.sample(200).thinking, "answering or idle metrics left THINK illuminated");
+
+    slots.thinking = true;
+    state.publish(slots, nullptr, 0, live, 300);
+    expect(state.sample(300).thinking, "thinking slot aggregate was not published");
+    state.invalidate();
+    expect(!state.sample(300).thinking, "connection invalidation did not clear THINK");
+
+    state.publish(slots, nullptr, 0, live, 400);
+    const MetricsSample stale = state.sample(2400);
+    expect(!stale.thinking && stale.decode_tok_s == 0.0f && stale.prefill_tok_s == 0.0f,
+           "stale metrics did not clear the complete sample");
+}
+
 void test_invalidation_and_staleness()
 {
     BasaltMetricsState state;
@@ -366,7 +420,8 @@ void test_bounded_response_rows()
     for(int i = 0; i < 20; ++i) {
         if(i != 0) slots += ',';
         slots += "{\"id\":" + std::to_string(i) +
-                 ",\"state\":\"decoding\",\"tok_s\":1}";
+                 ",\"state\":\"decoding\",\"tok_s\":1" +
+                 (i == 19 ? ",\"phase\":\"thinking\"" : "") + "}";
     }
     slots += ']';
     BasaltSlotsReading reading;
@@ -376,6 +431,8 @@ void test_bounded_response_rows()
            "slot retention exceeded its fixed bound");
     expect_near(reading.decode_tok_s, 20.0f, 0.001f,
                 "decoding rows beyond the retention buffer were not summed");
+    expect(reading.thinking,
+           "a thinking row beyond the retention buffer was not aggregated");
 
     std::string metrics = "{\"requests\":[";
     for(int i = 0; i < 40; ++i) {
@@ -402,6 +459,7 @@ int main()
         test_metrics_parser();
         test_history_transitions_and_hold();
         test_decode_prefill_concurrency_and_live_rate();
+        test_thinking_aggregation_and_invalidation();
         test_invalidation_and_staleness();
         test_configuration_validation();
         test_bounded_response_rows();

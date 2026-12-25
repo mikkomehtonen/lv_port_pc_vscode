@@ -446,11 +446,29 @@ bool skip_value(JsonInput & input, std::size_t depth)
     return parse_number(input, number);
 }
 
+bool parse_phase(JsonInput & input, bool & thinking)
+{
+    input.skip_whitespace();
+    char next = 0;
+    if(!input.peek(next)) return false;
+    if(next == 'n') {
+        thinking = false;
+        return parse_literal(input, "null");
+    }
+    JsonString phase;
+    if(!parse_string(input, phase)) return false;
+    /* The JSON API uses lowercase. Accept the display's capitalized spelling
+     * too, while ignoring prompt, answer, tool, and other phase labels. */
+    thinking = phase.equals("thinking") || phase.equals("Thinking");
+    return true;
+}
+
 bool parse_slot_object(JsonInput & input, BasaltSlotMetric & metric)
 {
     metric = BasaltSlotMetric{};
     bool seen_id = false;
     bool seen_state = false;
+    bool seen_phase = false;
     bool has_token_rate = false;
     double token_rate = 0.0;
     if(!consume(input, '{')) return false;
@@ -484,6 +502,11 @@ bool parse_slot_object(JsonInput & input, BasaltSlotMetric & metric)
                     metric.idle = state.equals("idle");
                 }
             }
+            else if(key.equals("phase")) {
+                if(seen_phase) return false;
+                seen_phase = true;
+                if(!parse_phase(input, metric.thinking)) return false;
+            }
             else if(key.equals("tok_s")) {
                 if(has_token_rate) return false;
                 has_token_rate = true;
@@ -513,8 +536,9 @@ bool parse_slots_stream(JsonInput & input, BasaltSlotsReading & reading)
             BasaltSlotMetric metric;
             if(!parse_slot_object(input, metric)) return false;
             if(metric.decoding) decode_total += metric.decode_tok_s;
+            reading.thinking = reading.thinking || metric.thinking;
             /* Keep a bounded set of rows for prefill tracking, but still
-             * validate and account for every decoding row in the response. */
+             * validate and account for every decoding and thinking row. */
             if(reading.count < kBasaltMaxSlots)
                 reading.slots[reading.count++] = metric;
             if(consume_if(input, ']')) break;
@@ -649,12 +673,13 @@ bool parse_history_array(JsonInput & input, BasaltRequestMeasurement * requests,
 }
 
 /* The live section's prefill figure is the server's own mean over newly read
- * tokens. Every other live field (state, queue, kv, ...) is skipped: the
- * instrument derives nothing else from it. */
+ * tokens. Its phase label describes the newest active request, not an aggregate
+ * of all requests. Other live fields (state, queue, kv, ...) are skipped. */
 bool parse_live_object(JsonInput & input, BasaltLiveMetrics & live)
 {
     live = BasaltLiveMetrics{};
     bool seen_prefill_mean = false;
+    bool seen_phase = false;
     if(!consume(input, '{')) return false;
     if(!consume_if(input, '}')) {
         for(;;) {
@@ -671,6 +696,11 @@ bool parse_live_object(JsonInput & input, BasaltLiveMetrics & live)
                     live.prefill_tok_s = mean;
                     live.has_prefill_tok_s = true;
                 }
+            }
+            else if(key.equals("phase")) {
+                if(seen_phase) return false;
+                seen_phase = true;
+                if(!parse_phase(input, live.thinking)) return false;
             }
             else if(!skip_value(input, 1)) {
                 return false;
@@ -861,6 +891,10 @@ void BasaltMetricsState::publish(const BasaltSlotsReading & slots,
     sample_.decode_tok_s = std::isfinite(slots.decode_tok_s) && slots.decode_tok_s > 0.0f
                                ? slots.decode_tok_s
                                : 0.0f;
+    bool thinking = slots.thinking || live.thinking;
+    for(std::size_t i = 0; i < slots.count && i < kBasaltMaxSlots; ++i)
+        thinking = thinking || slots.slots[i].thinking;
+    sample_.thinking = thinking;
     /* The live rate is the figure Basalt itself reports for the read in
      * progress: newly read tokens only, never the cached prefix. */
     const float live_prefill =

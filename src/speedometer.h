@@ -48,6 +48,7 @@ private:
     static constexpr int32_t kNumericIntervalTicks = 5;
     static constexpr int32_t kPeakHoldTicks = 120;
     static constexpr int32_t kPeakMaskSize = 20;
+    static constexpr float kThinkingBreathSeconds = 2.4f;
     static constexpr int32_t kBytesPerPixel = 2;
     static constexpr int32_t kFrameBytes = kWidth * kHeight * kBytesPerPixel;
     static constexpr float kDecodeMaximum = RADAR360_DECODE_MAX_TOK_S;
@@ -79,6 +80,8 @@ private:
     float decode_reading_velocity_ = 0;
     float prefill_value_ = 0;
     float illumination_ = 0;
+    float thinking_illumination_ = 0;
+    float thinking_phase_ = 0;
     int32_t tick_count_ = 0;
     int32_t startup_tick_ = 0;
     bool startup_active_ = true;
@@ -98,6 +101,7 @@ private:
     NeedleBandMask drawn_needle_bands_{};
     int32_t drawn_decode_tenths_ = -1;
     int32_t drawn_prefill_value_ = -1;
+    uint8_t drawn_thinking_intensity_ = 0;
     uint8_t previous_segment_intensity_[kSegmentCount]{};
     float segment_directions_[kSegmentCount][2][4]{};
     lv_area_t segment_areas_[kSegmentCount]{};
@@ -114,6 +118,7 @@ private:
     void update_needle(float target);
     void update_decode_reading(float target);
     void update_prefill(float target);
+    void update_thinking(bool active);
     void update_peak(float value);
     void advance();
     void advance_timer(uint32_t elapsed_ms);
@@ -126,8 +131,10 @@ private:
     void draw_decode_value(int32_t decode_tenths);
     void draw_prefill_value(int32_t prefill_integer);
     void render_numbers();
+    void render_thinking_light(bool force = false);
     void render_peak(bool force = false);
-    void draw_needle(float value, NeedleBandMask * bands = nullptr);
+    void draw_needle(float value, NeedleBandMask * bands = nullptr,
+                     const lv_area_t * clip = nullptr);
     void draw_peak(float value, uint8_t alpha, const lv_area_t & area);
     void restore_peak();
     uint8_t segment_intensity(int32_t index) const;

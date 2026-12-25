@@ -146,9 +146,12 @@ one decimal) and prefill throughput on a segmented cyan outer arc (0–20,000
 tok/s, integer). It includes a startup self-test and a peak-hold marker. The
 ranges are compile-time constants (override `RADAR360_DECODE_MAX_TOK_S` and
 `RADAR360_PREFILL_MAX_TOK_S` at build time). Rendering is independent of the
-metrics provider, so the same instrument works with simulated and live data.
+metrics provider, so the same instrument works with simulated and live data. A
+violet **THINK** warning lamp in the upper-left gap breathes gently while a
+thinking phase is active and remains visibly unlit otherwise.
 For deterministic simulator screenshots with the simulated provider, set
-`RADAR360_METRICS_SCENARIO` to `idle`, `decode`, `prefill`, `both`, or `maximum`.
+`RADAR360_METRICS_SCENARIO` to `idle`, `decode`, `prefill`, `both`, `maximum`, or
+`thinking`.
 
 ### Basalt metrics
 
@@ -181,9 +184,16 @@ counts the whole prompt position including the cached prefix, so deriving a
 rate from it overstates prefill throughput by the cache-reuse ratio. A
 measured prefill peak is held briefly and then fades to zero. Snapshot
 freshness is derived from the poll interval and two bounded HTTP request
-timeouts, with scheduling margin. Invalid or incomplete responses, connection
-failures, and stale snapshots produce zero rather than simulated fallback
-data. Networking and JSON parsing run in one background worker; the LVGL
+timeouts, with scheduling margin. The sample's thinking flag is the OR of any
+per-slot `phase: "thinking"` and the `/metrics` `live.phase` fallback; it clears
+with invalid, failed, or stale snapshots and requires no additional requests.
+Upstream Basalt currently omits `phase` from `/slots`, and `live.phase` describes
+only the newest active request. Consequently, exact any-request aggregation
+under concurrency requires Basalt to expose per-request phases in slot rows;
+the live fallback alone cannot detect an older thinking request hidden by a
+newer answering or prompt-reading request. Invalid or incomplete responses,
+connection failures, and stale snapshots produce zero rather than simulated
+fallback data. Networking and JSON parsing run in one background worker; the LVGL
 thread only reads a synchronized snapshot, and polling stops when the
 speedometer view is not visible. POSIX uses nonblocking sockets and bounded
 asynchronous hostname resolution. ESP-IDF and WinHTTP apply remaining deadlines

@@ -29,14 +29,16 @@ void expect_same(const MetricsSample & actual, const MetricsSample & expected,
                  const char * message)
 {
     expect(actual.decode_tok_s == expected.decode_tok_s &&
-               actual.prefill_tok_s == expected.prefill_tok_s,
+               actual.prefill_tok_s == expected.prefill_tok_s &&
+               actual.thinking == expected.thinking,
            message);
 }
 
 void expect_forced(const MetricsSample & actual, float decode, float prefill,
-                   const char * message)
+                   const char * message, bool thinking = false)
 {
-    expect(actual.decode_tok_s == decode && actual.prefill_tok_s == prefill,
+    expect(actual.decode_tok_s == decode && actual.prefill_tok_s == prefill &&
+               actual.thinking == thinking,
            message);
 }
 
@@ -52,6 +54,8 @@ void expect_natural_range(const MetricsSample & sample)
         expect(sample.decode_tok_s >= 100.0f, "active decode rate is too low");
     if(sample.prefill_tok_s > 0.0f)
         expect(sample.prefill_tok_s >= 500.0f, "active prefill rate is too low");
+    if(sample.thinking)
+        expect(sample.decode_tok_s > 0.0f, "thinking was reported without active decoding");
 }
 
 void test_scenario_forcing_and_reset()
@@ -60,32 +64,34 @@ void test_scenario_forcing_and_reset()
         SimulatedMetricsProvider::Scenario scenario;
         float decode;
         float prefill;
+        bool thinking;
     };
     const ScenarioCase cases[] = {
-        {SimulatedMetricsProvider::Scenario::Idle, 0.0f, 0.0f},
-        {SimulatedMetricsProvider::Scenario::Decode, 250.0f, 0.0f},
-        {SimulatedMetricsProvider::Scenario::Prefill, 0.0f, 12000.0f},
-        {SimulatedMetricsProvider::Scenario::Both, 250.0f, 12000.0f},
-        {SimulatedMetricsProvider::Scenario::Maximum, 500.0f, 20000.0f},
+        {SimulatedMetricsProvider::Scenario::Idle, 0.0f, 0.0f, false},
+        {SimulatedMetricsProvider::Scenario::Decode, 250.0f, 0.0f, false},
+        {SimulatedMetricsProvider::Scenario::Prefill, 0.0f, 12000.0f, false},
+        {SimulatedMetricsProvider::Scenario::Both, 250.0f, 12000.0f, false},
+        {SimulatedMetricsProvider::Scenario::Maximum, 500.0f, 20000.0f, false},
+        {SimulatedMetricsProvider::Scenario::Thinking, 250.0f, 0.0f, true},
     };
 
     for(const ScenarioCase & test : cases) {
         SimulatedMetricsProvider provider;
         provider.set_scenario(test.scenario);
         expect_forced(provider.sample(), test.decode, test.prefill,
-                      "set_scenario did not apply the requested sample");
+                      "set_scenario did not apply the requested sample", test.thinking);
 
         /* Reset preserves forcing, and update remains constant even with a
          * mixture of small, large, and invalid elapsed times. */
         provider.reset();
         expect_forced(provider.sample(), test.decode, test.prefill,
-                      "reset changed a forced scenario");
+                      "reset changed a forced scenario", test.thinking);
         for(int tick = 0; tick < 120; ++tick) {
             const float elapsed = tick % 3 == 0 ? 1000.0f : kTickSeconds;
             expect_forced(provider.update(elapsed), test.decode, test.prefill,
-                          "forced scenario changed during update");
+                          "forced scenario changed during update", test.thinking);
             expect_forced(provider.sample(), test.decode, test.prefill,
-                          "sample() disagrees with a forced update");
+                          "sample() disagrees with a forced update", test.thinking);
         }
     }
 
@@ -115,6 +121,8 @@ void test_natural_workload_through_interface()
     bool saw_overlap = false;
     bool saw_decode_peak = false;
     bool saw_prefill_peak = false;
+    bool saw_thinking = false;
+    bool saw_answering = false;
     bool decode_varied = false;
     bool prefill_varied = false;
     bool previous_idle = false;
@@ -135,6 +143,8 @@ void test_natural_workload_through_interface()
                       (sample.decode_tok_s > 0.0f && sample.prefill_tok_s > 0.0f);
         saw_decode_peak = saw_decode_peak || sample.decode_tok_s > 450.0f;
         saw_prefill_peak = saw_prefill_peak || sample.prefill_tok_s > 18000.0f;
+        saw_thinking = saw_thinking || sample.thinking;
+        saw_answering = saw_answering || (sample.decode_tok_s > 0.0f && !sample.thinking);
 
         if(idle && !previous_idle) ++idle_runs;
         previous_idle = idle;
@@ -154,6 +164,8 @@ void test_natural_workload_through_interface()
     expect(idle_runs >= 3, "natural workload did not produce repeated idle/tool gaps");
     expect(decode_varied && prefill_varied, "natural rates were constant");
     expect(saw_decode_peak && saw_prefill_peak, "natural workload produced no peaks");
+    expect(saw_thinking && saw_answering,
+           "natural workload did not alternate thinking and answering phases");
 }
 
 void test_determinism_and_reset()
