@@ -68,6 +68,7 @@ private:
     int32_t drawn_prefill_value_ = -1;
     uint8_t previous_segment_intensity_[kSegmentCount]{};
     float segment_directions_[kSegmentCount][2][4]{};
+    lv_area_t segment_areas_[kSegmentCount]{};
 
     lv_area_t dirty_[kMaxDirtyRects]{};
     uint8_t dirty_count_ = 0;
@@ -94,11 +95,12 @@ private:
     void restore_peak();
     uint8_t segment_intensity(int32_t index) const;
     bool segment_contains(int32_t index, int32_t x, int32_t y, bool core_only = false) const;
+    bool segment_contains(int32_t index, float dx, float dy, float radius,
+                          bool core_only) const;
     lv_area_t segment_area(int32_t index) const;
     lv_area_t needle_area(float value) const;
     lv_area_t peak_area(float value) const;
     void gauge_direction(float angle, float & x, float & y) const;
-    void restore_segment(int32_t index);
     void restore_needle(float value);
     void restore_area(const lv_area_t & area);
     void add_dirty(const lv_area_t & area);

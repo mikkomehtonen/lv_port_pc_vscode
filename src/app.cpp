@@ -33,20 +33,31 @@ bool Application::start(DisplayMode & first, DisplayMode & second, bool round_sc
     }
 
     display_ = lv_obj_get_display(screen_);
-    if(display_ != nullptr) {
-        display_callback_registered_ =
-            lv_display_add_event_cb(display_, display_deleted_callback, LV_EVENT_DELETE, this) != nullptr;
-        if(round_screen) {
-            set_round_screen(screen_);
-            screen_callback_registered_ =
-                lv_display_add_event_cb(display_, screen_loaded_callback, LV_EVENT_SCREEN_LOADED, this) != nullptr;
-        }
+    if(display_ == nullptr) {
+        destroy();
+        return false;
     }
-    else if(round_screen) {
+    display_callback_registered_ =
+        lv_display_add_event_cb(display_, display_deleted_callback, LV_EVENT_DELETE, this) != nullptr;
+    if(!display_callback_registered_) {
+        destroy();
+        return false;
+    }
+    if(round_screen) {
         set_round_screen(screen_);
+        screen_callback_registered_ =
+            lv_display_add_event_cb(display_, screen_loaded_callback, LV_EVENT_SCREEN_LOADED, this) != nullptr;
+        if(!screen_callback_registered_) {
+            destroy();
+            return false;
+        }
     }
     screen_deleted_callback_registered_ =
         lv_obj_add_event_cb(screen_, screen_deleted_callback, LV_EVENT_DELETE, this) != nullptr;
+    if(!screen_deleted_callback_registered_) {
+        destroy();
+        return false;
+    }
 
     /* Use the same deliberate long-press threshold for pointer and keypad
      * input. LVGL suppresses the short click after a handled long press. */
@@ -83,8 +94,12 @@ bool Application::create_hit_area()
     lv_obj_set_style_outline_opa(hit_area_, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_clickable(hit_area_, true);
     lv_obj_set_scrollable(hit_area_, false);
-    lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_SHORT_CLICKED, this);
-    lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_LONG_PRESSED, this);
+    if(lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_SHORT_CLICKED, this) == nullptr ||
+       lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_LONG_PRESSED, this) == nullptr) {
+        lv_obj_delete(hit_area_);
+        hit_area_ = nullptr;
+        return false;
+    }
 
     lv_group_t * group = lv_group_get_default();
     if(group != nullptr) {

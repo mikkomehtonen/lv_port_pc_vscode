@@ -68,10 +68,37 @@ lv_area_t clipped_area(float min_x, float min_y, float max_x, float max_y)
     return area;
 }
 
+lv_area_t calculate_segment_area(int32_t index)
+{
+    const float center = kGaugeStart + (index + 0.5f) * (kGaugeSweep / 60.0f);
+    float min_x = 360.0f;
+    float max_x = 0.0f;
+    float min_y = 360.0f;
+    float max_y = 0.0f;
+    for(float radius : {155.0f, 175.0f}) {
+        for(float offset : {-2.0f, 2.0f}) {
+            const Point point = polar(center + offset, radius);
+            const float x = 180.0f + point.x;
+            const float y = 180.0f + point.y;
+            min_x = std::min(min_x, x);
+            max_x = std::max(max_x, x);
+            min_y = std::min(min_y, y);
+            max_y = std::max(max_y, y);
+        }
+    }
+    return clipped_area(min_x - 1.0f, min_y - 1.0f, max_x + 1.0f, max_y + 1.0f);
+}
+
 bool areas_overlap(const lv_area_t & a, const lv_area_t & b)
 {
     return a.x1 <= b.x2 + 2 && b.x1 <= a.x2 + 2 &&
            a.y1 <= b.y2 + 2 && b.y1 <= a.y2 + 2;
+}
+
+bool area_contains(const lv_area_t & outer, const lv_area_t & inner)
+{
+    return outer.x1 <= inner.x1 && outer.y1 <= inner.y1 &&
+           outer.x2 >= inner.x2 && outer.y2 >= inner.y2;
 }
 
 bool overlaps_numeric_well(const lv_area_t & area)
@@ -79,12 +106,6 @@ bool overlaps_numeric_well(const lv_area_t & area)
     const lv_area_t decode_area{108, 214, 252, 246};
     const lv_area_t prefill_area{124, 272, 236, 297};
     return areas_overlap(area, decode_area) || areas_overlap(area, prefill_area);
-}
-
-lv_area_t join_areas(const lv_area_t & a, const lv_area_t & b)
-{
-    return lv_area_t{std::min(a.x1, b.x1), std::min(a.y1, b.y1),
-                     std::max(a.x2, b.x2), std::max(a.y2, b.y2)};
 }
 
 void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
@@ -251,6 +272,7 @@ void SpeedometerMode::initialize_sine()
     const float pitch = kGaugeSweep / kSegmentCount;
     for(int32_t i = 0; i < kSegmentCount; ++i) {
         const float center = kGaugeStart + (i + 0.5f) * pitch;
+        segment_areas_[i] = calculate_segment_area(i);
         for(int32_t type = 0; type < 2; ++type) {
             const float half_width = type == 0 ? 1.45f : 1.75f;
             float * directions = segment_directions_[i][type];
@@ -351,23 +373,7 @@ uint8_t SpeedometerMode::segment_intensity(int32_t index) const
 
 lv_area_t SpeedometerMode::segment_area(int32_t index) const
 {
-    const float center = kGaugeStart + (index + 0.5f) * (kGaugeSweep / 60.0f);
-    float min_x = 360.0f;
-    float max_x = 0.0f;
-    float min_y = 360.0f;
-    float max_y = 0.0f;
-    for(float radius : {155.0f, 175.0f}) {
-        for(float offset : {-2.0f, 2.0f}) {
-            const Point point = polar(center + offset, radius);
-            const float x = 180.0f + point.x;
-            const float y = 180.0f + point.y;
-            min_x = std::min(min_x, x);
-            max_x = std::max(max_x, x);
-            min_y = std::min(min_y, y);
-            max_y = std::max(max_y, y);
-        }
-    }
-    return clipped_area(min_x - 1.0f, min_y - 1.0f, max_x + 1.0f, max_y + 1.0f);
+    return segment_areas_[index];
 }
 
 bool SpeedometerMode::segment_contains(int32_t index, int32_t x, int32_t y, bool core_only) const
@@ -375,6 +381,12 @@ bool SpeedometerMode::segment_contains(int32_t index, int32_t x, int32_t y, bool
     const float dx = x + 0.5f - 180.0f;
     const float dy = y + 0.5f - 180.0f;
     const float radius = std::sqrt(dx * dx + dy * dy);
+    return segment_contains(index, dx, dy, radius, core_only);
+}
+
+bool SpeedometerMode::segment_contains(int32_t index, float dx, float dy, float radius,
+                                       bool core_only) const
+{
     if(core_only ? (radius < 159.0f || radius > 170.0f) : (radius < 155.0f || radius > 175.0f))
         return false;
 
@@ -425,26 +437,24 @@ void SpeedometerMode::restore_area(const lv_area_t & area)
     }
 }
 
-void SpeedometerMode::restore_segment(int32_t index)
-{
-    const lv_area_t area = segment_area(index);
-    for(int32_t y = area.y1; y <= area.y2; ++y) {
-        for(int32_t x = area.x1; x <= area.x2; ++x) {
-            if(segment_contains(index, x, y)) frame_[y * 360 + x] = background_[y * 360 + x];
-        }
-    }
-}
-
 void SpeedometerMode::add_dirty(const lv_area_t & area)
 {
     if(area.x1 > area.x2 || area.y1 > area.y2 || image_ == nullptr) return;
     for(uint8_t i = 0; i < dirty_count_; ++i) {
-        if(areas_overlap(dirty_[i], area)) {
-            dirty_[i] = join_areas(dirty_[i], area);
-            return;
-        }
+        if(area_contains(dirty_[i], area)) return;
     }
+
+    /* Keep adjacent arc boxes separate. Joining their padded overlaps can
+     * turn the whole ring into one large invalidation rectangle. */
+    uint8_t kept = 0;
+    for(uint8_t i = 0; i < dirty_count_; ++i) {
+        if(area_contains(area, dirty_[i])) continue;
+        if(kept != i) dirty_[kept] = dirty_[i];
+        ++kept;
+    }
+    dirty_count_ = kept;
     if(dirty_count_ < kMaxDirtyRects) dirty_[dirty_count_++] = area;
+    else lv_obj_invalidate_area(image_, &area);
 }
 
 void SpeedometerMode::submit_dirty()
@@ -471,26 +481,24 @@ void SpeedometerMode::render_arc_segment(int32_t index)
     const lv_area_t area = segment_area(index);
     const Color tint = instrument_prefill_segment_color(static_cast<uint8_t>(index));
     const Color rim = instrument_prefill_segment_color(static_cast<uint8_t>(index), true);
-    restore_segment(index);
-    if(intensity != 0) {
-        for(int32_t y = area.y1; y <= area.y2; ++y) {
-            for(int32_t x = area.x1; x <= area.x2; ++x) {
-                if(!segment_contains(index, x, y, true)) continue;
-                const float dx = x + 0.5f - 180.0f;
-                const float dy = y + 0.5f - 180.0f;
-                const float radius = std::sqrt(dx * dx + dy * dy);
+    for(int32_t y = area.y1; y <= area.y2; ++y) {
+        for(int32_t x = area.x1; x <= area.x2; ++x) {
+            const float dx = x + 0.5f - 180.0f;
+            const float dy = y + 0.5f - 180.0f;
+            const float radius = std::sqrt(dx * dx + dy * dy);
+            if(!segment_contains(index, dx, dy, radius, false)) continue;
+            frame_[y * 360 + x] = background_[y * 360 + x];
+            if(intensity == 0) continue;
+            if(segment_contains(index, dx, dy, radius, true)) {
                 const float edge = std::min(radius - 159.0f, 170.0f - radius);
                 const uint8_t alpha = static_cast<uint8_t>(intensity *
                     clamp_float(edge + 0.7f, 0.0f, 1.0f));
                 blend_pixel(&frame_[y * 360 + x], tint, alpha);
                 if(radius >= 169.0f) blend_pixel(&frame_[y * 360 + x], rim, intensity);
             }
-        }
-        /* A restrained outer glow is part of the illuminated segment, not
-         * a runtime full-screen blur. */
-        for(int32_t y = area.y1; y <= area.y2; ++y) {
-            for(int32_t x = area.x1; x <= area.x2; ++x) {
-                if(segment_contains(index, x, y, true) || !segment_contains(index, x, y)) continue;
+            else {
+                /* A restrained outer glow is part of the illuminated segment,
+                 * not a runtime full-screen blur. */
                 blend_pixel(&frame_[y * 360 + x], tint,
                             static_cast<uint8_t>(intensity * 0.20f));
             }

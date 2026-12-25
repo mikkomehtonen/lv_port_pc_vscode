@@ -117,6 +117,31 @@ void test_peak_move_preserves_lit_arc()
     }
 }
 
+void test_arc_dirty_areas_stay_separate()
+{
+    SimulatedMetricsProvider provider;
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    mode.image_ = reinterpret_cast<lv_obj_t *>(&mode);
+    mode.dirty_count_ = 0;
+    for(int32_t segment = 0; segment < mode.kSegmentCount; ++segment)
+        mode.add_dirty(mode.segment_area(segment));
+
+    expect(mode.dirty_count_ == mode.kSegmentCount,
+           "adjacent arc dirty rectangles were merged");
+    for(int32_t segment = 0; segment < mode.kSegmentCount; ++segment) {
+        const lv_area_t expected = mode.segment_area(segment);
+        bool found = false;
+        for(uint8_t i = 0; i < mode.dirty_count_; ++i) {
+            const lv_area_t & actual = mode.dirty_[i];
+            if(actual.x1 == expected.x1 && actual.y1 == expected.y1 &&
+               actual.x2 == expected.x2 && actual.y2 == expected.y2) found = true;
+        }
+        expect(found, "an arc dirty rectangle was lost or enlarged");
+    }
+    mode.image_ = nullptr;
+}
+
 void test_non_finite_samples_are_clamped_to_zero()
 {
     TestProvider provider;
@@ -150,6 +175,7 @@ int main()
     try {
         test_peak_restore_preserves_untouched_pixels();
         test_peak_move_preserves_lit_arc();
+        test_arc_dirty_areas_stay_separate();
         test_non_finite_samples_are_clamped_to_zero();
         std::cout << "speedometer tests passed\n";
         return 0;
