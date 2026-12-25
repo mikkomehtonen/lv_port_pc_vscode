@@ -39,6 +39,7 @@ struct BasaltSlotsReading {
     float decode_tok_s = 0.0f;
     /* Aggregate every row, including rows beyond the fixed retention buffer. */
     bool thinking = false;
+    bool prefilling = false;
 };
 
 /* One completed request from the metrics history. Rates are calculated from
@@ -89,7 +90,11 @@ public:
     /* Publish one poll cycle. Decode comes from /slots; the live prefill rate
      * is the server-reported /metrics figure; completed requests contribute
      * their uncached-prompt measurement once. A prefill peak is held briefly
-     * and then fades to zero. */
+     * and then fades to zero. Only a fresh measurement re-arms the hold: a
+     * slot that is still prefilling, a changed live figure, or an unseen
+     * completed request. Basalt keeps reporting the last live figure while
+     * the request decodes, so repeating an unchanged figure must not extend
+     * the hold indefinitely. */
     void publish(const BasaltSlotsReading & slots,
                  const BasaltRequestMeasurement * requests,
                  std::size_t request_count, const BasaltLiveMetrics & live,
@@ -110,6 +115,11 @@ private:
     std::uint64_t stale_timeout_ms_ = kStaleTimeoutMs;
     std::uint64_t last_success_ms_ = 0;
     std::uint64_t prefill_until_ms_ = 0;
+    /* Last live figure actually seen, used to tell a new measurement from a
+     * poll that merely repeats the previous one. Cleared when a poll has no
+     * live figure, so the same value from a later operation counts as new. */
+    bool has_last_live_prefill_ = false;
+    float last_live_prefill_ = 0.0f;
 
     SeenRequest seen_[kBasaltMaxHistory]{};
     std::size_t seen_next_ = 0;

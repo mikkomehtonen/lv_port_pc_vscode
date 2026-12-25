@@ -182,7 +182,11 @@ completed-request measurements from uncached prompt tokens and `prompt_ms`.
 The `/slots` `prefill_done` counter is deliberately not used for rates: it
 counts the whole prompt position including the cached prefix, so deriving a
 rate from it overstates prefill throughput by the cache-reuse ratio. A
-measured prefill peak is held briefly and then fades to zero. Snapshot
+measured prefill peak is held briefly and then fades to zero. Only a fresh
+measurement re-arms the hold — a slot still prefilling, a changed live
+figure, or a completed request not seen before — because Basalt keeps
+reporting the previous live figure while the request decodes, and repeated
+polls of that stale figure must not pin the indicator at the peak. Snapshot
 freshness is derived from the poll interval and two bounded HTTP request
 timeouts, with scheduling margin. The sample's thinking flag is the OR of any
 per-slot `phase: "thinking"` and the `/metrics` `live.phase` fallback; it clears
@@ -254,7 +258,9 @@ cmake --build build --target check_basalt_http
 The Basalt checks cover streaming JSON parsing, bounded retention, historical
 baseline suppression, the server-reported live prefill rate, completed
 prefill measurements, concurrent decode and prefill, smooth fade-out,
-invalidation, and stale snapshots. On POSIX hosts, the HTTP checks cover loopback hostname
+invalidation, stale snapshots, stale live repeats expiring after the hold,
+active prefill keeping the peak, and consecutive prefills with identical or
+decreasing rates. On POSIX hosts, the HTTP checks cover loopback hostname
 resolution, absolute header/body deadlines, and cancellation. The ESP32 copies the
 checked-in instrument asset into PSRAM just as it does for
 the snow globe; the static scene renderer is not called in firmware builds.

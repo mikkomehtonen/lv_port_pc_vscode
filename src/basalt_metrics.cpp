@@ -537,6 +537,7 @@ bool parse_slots_stream(JsonInput & input, BasaltSlotsReading & reading)
             if(!parse_slot_object(input, metric)) return false;
             if(metric.decoding) decode_total += metric.decode_tok_s;
             reading.thinking = reading.thinking || metric.thinking;
+            reading.prefilling = reading.prefilling || metric.prefilling;
             /* Keep a bounded set of rows for prefill tracking, but still
              * validate and account for every decoding and thinking row. */
             if(reading.count < kBasaltMaxSlots)
@@ -818,6 +819,8 @@ void BasaltMetricsState::reset()
     valid_ = false;
     last_success_ms_ = 0;
     prefill_until_ms_ = 0;
+    has_last_live_prefill_ = false;
+    last_live_prefill_ = 0.0f;
     seen_next_ = 0;
     history_initialized_ = false;
     for(std::size_t i = 0; i < kBasaltMaxHistory; ++i) seen_[i] = SeenRequest{};
@@ -900,14 +903,40 @@ void BasaltMetricsState::publish(const BasaltSlotsReading & slots,
     const float live_prefill =
         live.has_prefill_tok_s ? finite_rate(live.prefill_tok_s) : 0.0f;
     const float completed_prefill = update_completed_prefill(requests, request_count);
-    const float candidate = std::max(live_prefill, completed_prefill);
-    if(candidate > 0.0f) {
+    /* A slot still in prefill means the live figure describes a read in
+     * progress, so it may refresh the hold even between chunk updates that
+     * report the same mean. Once no slot is prefilling, only a changed
+     * figure is new: Basalt reports the previous mean again while the
+     * request decodes, and re-arming the hold on every repeat would pin
+     * the indicator at the peak until the decode finishes. Scan retained
+     * rows as well as the aggregate so manually built readings behave the
+     * same as parsed ones. */
+    bool any_prefilling = slots.prefilling;
+    for(std::size_t i = 0; i < slots.count && i < kBasaltMaxSlots; ++i)
+        any_prefilling = any_prefilling || slots.slots[i].prefilling;
+    const bool live_fresh = live_prefill > 0.0f &&
+        (any_prefilling || !has_last_live_prefill_ || live_prefill != last_live_prefill_);
+    /* Completed measurements are already novelty-filtered by request
+     * identity, so an unseen request re-arms the hold even when its rate
+     * matches an earlier one. A stale live figure must not ride along
+     * with it, or it would resurrect a peak that already expired. */
+    const float fresh_candidate =
+        std::max(live_fresh ? live_prefill : 0.0f, completed_prefill);
+    if(fresh_candidate > 0.0f) {
         const float retained = valid_ ? current_prefill(now_ms) : 0.0f;
-        sample_.prefill_tok_s = std::max(retained, candidate);
+        sample_.prefill_tok_s = std::max(retained, fresh_candidate);
         prefill_until_ms_ = now_ms + kPrefillHoldMs;
     }
     else if(!valid_) {
         sample_.prefill_tok_s = 0.0f;
+    }
+    if(live.has_prefill_tok_s) {
+        has_last_live_prefill_ = true;
+        last_live_prefill_ = live_prefill;
+    }
+    else {
+        has_last_live_prefill_ = false;
+        last_live_prefill_ = 0.0f;
     }
     valid_ = true;
     last_success_ms_ = now_ms;

@@ -53,6 +53,24 @@ BasaltSlotsReading decoding_slot(float rate)
     return result;
 }
 
+BasaltLiveMetrics live_prefill(double value)
+{
+    BasaltLiveMetrics result;
+    result.has_prefill_tok_s = true;
+    result.prefill_tok_s = value;
+    return result;
+}
+
+BasaltSlotsReading prefilling_slot()
+{
+    BasaltSlotsReading result;
+    result.count = 1;
+    result.slots[0].has_id = true;
+    result.slots[0].id = 7;
+    result.slots[0].prefilling = true;
+    return result;
+}
+
 void test_slots_parser()
 {
     const char * json = R"json([
@@ -80,6 +98,7 @@ void test_slots_parser()
     expect(reading.slots[3].prefilling && reading.slots[4].prefilling &&
            reading.slots[0].idle && reading.slots[5].idle,
            "slot states were not classified");
+    expect(reading.prefilling, "prefilling slot states were not aggregated");
 
     const char * maximum_id = "[{\"id\":18446744073709551615,\"state\":\"idle\"}]";
     expect(winter::parse_basalt_slots(maximum_id, std::strlen(maximum_id), reading) &&
@@ -348,6 +367,195 @@ void test_decode_prefill_concurrency_and_live_rate()
            "a slot prefill observation fabricated a prefill rate");
 }
 
+void test_stale_live_prefill_expires_and_fades()
+{
+    /* Basalt keeps reporting the last live mean while the request decodes.
+     * Polling that unchanged figure every 500 ms must not re-arm the hold,
+     * or the indicator would stay at the peak for the whole decode. */
+    BasaltMetricsState state;
+    BasaltSlotsReading idle;
+    state.publish(idle, nullptr, 0, live_prefill(1000.0), 0);
+    expect_near(state.sample(0).prefill_tok_s, 1000.0f, 0.001f,
+                "the initial live prefill was not published");
+    for(std::uint64_t now = 500; now <= 1500; now += 500)
+        state.publish(idle, nullptr, 0, live_prefill(1000.0), now);
+    expect_near(state.sample(1199).prefill_tok_s, 1000.0f, 0.001f,
+                "stale live repeats cut the peak hold short");
+    expect_near(state.sample(1200).prefill_tok_s, 1000.0f, 0.001f,
+                "stale live repeats ended the peak hold early");
+    expect_near(state.sample(1500).prefill_tok_s, 500.0f, 0.001f,
+                "stale live repeats prevented the fade-out");
+    expect(state.sample(1799).prefill_tok_s > 0.0f,
+           "stale live repeats faded to zero before the fade ended");
+    expect(state.sample(1800).prefill_tok_s == 0.0f,
+           "repeated stale live prefill did not expire after hold plus fade");
+    state.publish(idle, nullptr, 0, live_prefill(1000.0), 5000);
+    expect(state.sample(5000).prefill_tok_s == 0.0f,
+           "a stale live repeat resurrected an expired prefill peak");
+
+    /* A single fresh figure follows the same hold-then-fade schedule. */
+    BasaltMetricsState single;
+    single.publish(idle, nullptr, 0, live_prefill(250.0), 1000);
+    expect_near(single.sample(2199).prefill_tok_s, 250.0f, 0.001f,
+                "a single live peak was not retained through its hold");
+    expect_near(single.sample(2200).prefill_tok_s, 250.0f, 0.001f,
+                "a single live peak faded before its hold ended");
+    expect_near(single.sample(2500).prefill_tok_s, 125.0f, 0.001f,
+                "a single live peak did not fade smoothly");
+    expect(single.sample(2799).prefill_tok_s > 0.0f,
+           "a single live peak faded to zero before the fade ended");
+    expect(single.sample(2800).prefill_tok_s == 0.0f,
+           "a single live peak did not expire after hold plus fade");
+}
+
+void test_active_prefill_refresh_and_completion_expiry()
+{
+    /* While a slot is prefilling, the same mean between chunk updates is
+     * still a live read, so the hold follows the activity. Once the slot
+     * leaves prefill, repeats of the same figure are historical. */
+    BasaltMetricsState state;
+    BasaltSlotsReading prefilling = prefilling_slot();
+    BasaltSlotsReading idle;
+    state.publish(prefilling, nullptr, 0, live_prefill(4000.0), 0);
+    state.publish(prefilling, nullptr, 0, live_prefill(3000.0), 500);
+    expect_near(state.sample(500).prefill_tok_s, 4000.0f, 0.001f,
+                "a lower live figure replaced the held peak during prefill");
+    for(std::uint64_t now = 1000; now <= 2000; now += 500)
+        state.publish(prefilling, nullptr, 0, live_prefill(3000.0), now);
+    expect_near(state.sample(2000).prefill_tok_s, 4000.0f, 0.001f,
+                "unchanged live figure during prefill did not keep the peak");
+    expect_near(state.sample(3199).prefill_tok_s, 4000.0f, 0.001f,
+                "active prefill did not extend the hold to its last update");
+    for(std::uint64_t now = 2500; now <= 4000; now += 500)
+        state.publish(idle, nullptr, 0, live_prefill(3000.0), now);
+    expect_near(state.sample(3200).prefill_tok_s, 4000.0f, 0.001f,
+                "the hold ended before the fade after prefill completed");
+    expect_near(state.sample(3500).prefill_tok_s, 2000.0f, 0.001f,
+                "the peak did not fade after prefill completed");
+    expect(state.sample(3800).prefill_tok_s == 0.0f,
+           "stale live repeats kept the peak after prefill completed");
+    expect(state.sample(5000).prefill_tok_s == 0.0f,
+           "stale live repeats resurrected the peak after prefill completed");
+
+    /* A second operation reporting the identical figure is fresh because
+     * a slot is prefilling again, not because the value changed. */
+    BasaltMetricsState second;
+    second.publish(prefilling, nullptr, 0, live_prefill(1000.0), 0);
+    second.publish(idle, nullptr, 0, live_prefill(1000.0), 500);
+    expect(second.sample(1800).prefill_tok_s == 0.0f,
+           "the first identical live figure did not expire");
+    second.publish(prefilling, nullptr, 0, live_prefill(1000.0), 2000);
+    expect_near(second.sample(2000).prefill_tok_s, 1000.0f, 0.001f,
+                "a second prefill with an identical figure was not recognized");
+    expect_near(second.sample(3200).prefill_tok_s, 1000.0f, 0.001f,
+                "the second identical prefill did not get its own hold");
+    expect_near(second.sample(3500).prefill_tok_s, 500.0f, 0.001f,
+                "the second identical prefill did not fade");
+    expect(second.sample(3800).prefill_tok_s == 0.0f,
+           "the second identical prefill did not expire");
+}
+
+void test_consecutive_prefill_operations()
+{
+    BasaltMetricsState state;
+    BasaltSlotsReading idle;
+    BasaltRequestMeasurement baseline = request(10, 250.0f);
+    BasaltRequestMeasurement first = request(11, 250.0f);
+    BasaltRequestMeasurement second = request(12, 250.0f);
+    BasaltRequestMeasurement higher = request(13, 300.0f);
+    BasaltRequestMeasurement lower = request(14, 150.0f);
+    BasaltRequestMeasurement completed = request(20, 200.0f);
+    /* First history is a baseline; re-polling the same ID is not new. */
+    state.publish(idle, &baseline, 1, BasaltLiveMetrics{}, 0);
+    state.publish(idle, &first, 1, BasaltLiveMetrics{}, 1000);
+    expect_near(state.sample(1000).prefill_tok_s, 250.0f, 0.001f,
+                "the first completed prefill did not trigger");
+    state.publish(idle, &first, 1, BasaltLiveMetrics{}, 1500);
+    expect(state.sample(2800).prefill_tok_s == 0.0f,
+           "re-polling a completed request refreshed its hold");
+
+    /* Identical rate, new request ID: a separate operation with its own
+     * hold, even though the value is unchanged. */
+    state.publish(idle, &second, 1, BasaltLiveMetrics{}, 3000);
+    expect_near(state.sample(3000).prefill_tok_s, 250.0f, 0.001f,
+                "a second completed prefill with an identical rate was missed");
+    expect_near(state.sample(4200).prefill_tok_s, 250.0f, 0.001f,
+                "the second identical prefill did not get its own hold");
+    expect_near(state.sample(4500).prefill_tok_s, 125.0f, 0.001f,
+                "the second identical prefill did not fade");
+    expect(state.sample(4800).prefill_tok_s == 0.0f,
+           "the second identical prefill did not expire");
+
+    /* A lower rate from a new request is shown once the peak has expired. */
+    state.publish(idle, &higher, 1, BasaltLiveMetrics{}, 5000);
+    expect_near(state.sample(5000).prefill_tok_s, 300.0f, 0.001f,
+                "a decreasing completed prefill did not trigger");
+    state.publish(idle, &lower, 1, BasaltLiveMetrics{}, 7000);
+    expect_near(state.sample(7000).prefill_tok_s, 150.0f, 0.001f,
+                "a decreasing completed prefill was masked by the old peak");
+    expect_near(state.sample(8200).prefill_tok_s, 150.0f, 0.001f,
+                "the decreasing prefill did not get its own hold");
+    expect_near(state.sample(8500).prefill_tok_s, 75.0f, 0.001f,
+                "the decreasing prefill did not fade");
+    expect(state.sample(8800).prefill_tok_s == 0.0f,
+           "the decreasing prefill did not expire");
+
+    /* A new completed request must not let a stale live figure ride along
+     * and resurrect the larger expired peak. */
+    BasaltMetricsState mixed;
+    mixed.publish(idle, nullptr, 0, live_prefill(1000.0), 0);
+    mixed.publish(idle, nullptr, 0, live_prefill(1000.0), 500);
+    expect(mixed.sample(1800).prefill_tok_s == 0.0f,
+           "stale live repeats kept the mixed peak alive");
+    mixed.publish(idle, &completed, 1, live_prefill(1000.0), 2000);
+    expect_near(mixed.sample(2000).prefill_tok_s, 200.0f, 0.001f,
+                "a stale live figure masked a new completed prefill");
+    expect_near(mixed.sample(3200).prefill_tok_s, 200.0f, 0.001f,
+                "the completed prefill did not get its own hold");
+    expect(mixed.sample(3800).prefill_tok_s == 0.0f,
+           "the completed prefill did not expire");
+}
+
+void test_concurrent_prefill_decode_and_thinking()
+{
+    BasaltMetricsState state;
+    BasaltSlotsReading slots;
+    slots.count = 2;
+    slots.decode_tok_s = 120.0f;
+    slots.slots[0].has_id = true;
+    slots.slots[0].id = 1;
+    slots.slots[0].decoding = true;
+    slots.slots[0].decode_tok_s = 120.0f;
+    slots.slots[0].thinking = true;
+    slots.slots[1].has_id = true;
+    slots.slots[1].id = 2;
+    slots.slots[1].prefilling = true;
+    for(std::uint64_t now = 0; now <= 1500; now += 500)
+        state.publish(slots, nullptr, 0, live_prefill(2000.0), now);
+    MetricsSample sample = state.sample(1500);
+    expect_near(sample.decode_tok_s, 120.0f, 0.001f,
+                "decode was lost while a prefill was active");
+    expect(sample.thinking, "THINK was lost while a prefill was active");
+    expect_near(sample.prefill_tok_s, 2000.0f, 0.001f,
+                "prefill was lost while a decode was active");
+
+    /* The prefill slot finishes; decode (and thinking) continue, but the
+     * repeated live figure is historical and the peak must fade. */
+    slots.slots[1].prefilling = false;
+    for(std::uint64_t now = 2000; now <= 3000; now += 500)
+        state.publish(slots, nullptr, 0, live_prefill(2000.0), now);
+    expect_near(state.sample(2700).prefill_tok_s, 2000.0f, 0.001f,
+                "the prefill peak ended before its hold after completion");
+    expect_near(state.sample(3000).prefill_tok_s, 1000.0f, 0.001f,
+                "the prefill peak did not fade while decode continued");
+    sample = state.sample(3300);
+    expect(sample.prefill_tok_s == 0.0f,
+           "stale live repeats kept the prefill peak during decode");
+    expect_near(sample.decode_tok_s, 120.0f, 0.001f,
+                "decode stopped when the stale prefill peak faded");
+    expect(sample.thinking, "THINK stopped when the stale prefill peak faded");
+}
+
 void test_thinking_aggregation_and_invalidation()
 {
     BasaltMetricsState state;
@@ -448,6 +656,18 @@ void test_bounded_response_rows()
            "valid history with more rows than the retention buffer was rejected");
     expect(count == winter::kBasaltMaxHistory,
            "history retention exceeded its fixed bound");
+
+    /* Prefill activity beyond the retained rows still counts as active. */
+    std::string prefill_slots = "[";
+    for(int i = 0; i < 20; ++i) {
+        if(i != 0) prefill_slots += ',';
+        prefill_slots += "{\"id\":" + std::to_string(i) +
+                         (i == 19 ? ",\"state\":\"prefill\"" : ",\"state\":\"idle\"") + "}";
+    }
+    prefill_slots += ']';
+    expect(winter::parse_basalt_slots(prefill_slots.data(), prefill_slots.size(), reading) &&
+           reading.count == winter::kBasaltMaxSlots && reading.prefilling,
+           "a prefilling row beyond the retention buffer was not aggregated");
 }
 
 } /* namespace */
@@ -459,6 +679,10 @@ int main()
         test_metrics_parser();
         test_history_transitions_and_hold();
         test_decode_prefill_concurrency_and_live_rate();
+        test_stale_live_prefill_expires_and_fades();
+        test_active_prefill_refresh_and_completion_expiry();
+        test_consecutive_prefill_operations();
+        test_concurrent_prefill_decode_and_thinking();
         test_thinking_aggregation_and_invalidation();
         test_invalidation_and_staleness();
         test_configuration_validation();
