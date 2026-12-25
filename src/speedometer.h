@@ -9,6 +9,17 @@
 
 namespace winter {
 
+constexpr int32_t kNeedleBandCount = 8;
+
+/* Tight pixel bounds for fixed vertical and horizontal bands. The unused
+ * axis is retained so old and new needle orientations can be combined. */
+struct NeedleBandMask {
+    int16_t x_band_y_min[kNeedleBandCount];
+    int16_t x_band_y_max[kNeedleBandCount];
+    int16_t y_band_x_min[kNeedleBandCount];
+    int16_t y_band_x_max[kNeedleBandCount];
+};
+
 /* The view depends only on the metrics interface. A network or inference
  * provider can be substituted without changing the renderer. */
 class SpeedometerMode final : public DisplayMode {
@@ -55,6 +66,9 @@ private:
     int32_t startup_tick_ = 0;
     bool startup_active_ = true;
     bool created_ = false;
+    bool numeric_update_pending_ = false;
+    uint32_t last_timer_tick_ = 0;
+    float timer_remainder_ = 0.0f;
 
     float peak_value_ = 0;
     int32_t peak_hold_ticks_ = 0;
@@ -64,6 +78,7 @@ private:
     uint8_t drawn_peak_mask_[kPeakMaskSize * kPeakMaskSize]{};
     float drawn_needle_value_ = -1;
     lv_area_t drawn_needle_area_{};
+    NeedleBandMask drawn_needle_bands_{};
     int32_t drawn_decode_tenths_ = -1;
     int32_t drawn_prefill_value_ = -1;
     uint8_t previous_segment_intensity_[kSegmentCount]{};
@@ -82,15 +97,19 @@ private:
     void update_needle(float target);
     void update_prefill(float target);
     void update_peak(float value);
+    void advance();
+    void advance_timer(uint32_t elapsed_ms);
+    void render_frame();
     void render_dynamic();
     bool render_arc();
-    void render_arc_segment(int32_t index);
+    void render_arc_segment(int32_t index, const lv_area_t * clip = nullptr);
     void render_arc_segments_in_area(const lv_area_t & area);
     void render_needle();
-    void draw_numbers(int32_t decode_tenths, int32_t prefill_integer);
+    void draw_decode_value(int32_t decode_tenths);
+    void draw_prefill_value(int32_t prefill_integer);
     void render_numbers();
     void render_peak(bool force = false);
-    void draw_needle(float value);
+    void draw_needle(float value, NeedleBandMask * bands = nullptr);
     void draw_peak(float value, uint8_t alpha, const lv_area_t & area);
     void restore_peak();
     uint8_t segment_intensity(int32_t index) const;
@@ -103,6 +122,7 @@ private:
     void gauge_direction(float angle, float & x, float & y) const;
     void restore_needle(float value);
     void restore_area(const lv_area_t & area);
+    void add_needle_bands(const NeedleBandMask & bands, bool split_x);
     void add_dirty(const lv_area_t & area);
     void submit_dirty();
 };

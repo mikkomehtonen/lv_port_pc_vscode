@@ -31,8 +31,30 @@ void expect(bool condition, const char * message)
 
 struct TestProvider final : MetricsProvider {
     MetricsSample sample{};
-    MetricsSample update(float) override { return sample; }
+    int updates = 0;
+    MetricsSample update(float) override
+    {
+        ++updates;
+        return sample;
+    }
 };
+
+std::vector<uint16_t> flushed_screen;
+
+void display_flush_cb(lv_display_t * display, const lv_area_t * area, uint8_t * px_map)
+{
+    lv_area_t flushed = *area;
+    lv_area_move(&flushed, -lv_display_get_offset_x(display), -lv_display_get_offset_y(display));
+    const uint32_t stride = lv_display_get_buf_active(display)->header.stride;
+    const int32_t width = lv_area_get_width(&flushed);
+    const int32_t height = lv_area_get_height(&flushed);
+    for(int32_t y = 0; y < height; ++y) {
+        const uint8_t * source = px_map + static_cast<uint32_t>(y) * stride;
+        std::memcpy(flushed_screen.data() + (flushed.y1 + y) * 360 + flushed.x1,
+                    source, static_cast<std::size_t>(width) * sizeof(uint16_t));
+    }
+    lv_display_flush_ready(display);
+}
 
 struct Fixture {
     explicit Fixture(MetricsProvider & provider) : mode(provider)
@@ -168,6 +190,109 @@ void test_non_finite_samples_are_clamped_to_zero()
     expect(std::isfinite(mode.peak_value_), "peak became non-finite");
 }
 
+void test_timer_accumulates_elapsed_time_with_bounded_catch_up()
+{
+    TestProvider provider;
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    mode.startup_active_ = false;
+    mode.tick_count_ = 0;
+    mode.timer_remainder_ = 0.0f;
+
+    mode.advance_timer(16);
+    expect(mode.tick_count_ == 0 && provider.updates == 0,
+           "short timer interval advanced the animation");
+    mode.advance_timer(18);
+    expect(mode.tick_count_ == 1 && provider.updates == 1,
+           "accumulated timer interval did not advance exactly one step");
+    mode.advance_timer(100);
+    expect(mode.tick_count_ == 4 && provider.updates == 4,
+           "timer did not catch up with fixed steps");
+
+    mode.timer_remainder_ = 0.0f;
+    const int32_t before_stall = mode.tick_count_;
+    mode.advance_timer(1000);
+    expect(mode.tick_count_ == before_stall + 7,
+           "long stall was not bounded to the catch-up limit");
+    expect(provider.updates == mode.tick_count_, "timer updated metrics more than once per step");
+}
+
+void test_numeric_update_leaves_unchanged_well_untouched()
+{
+    SimulatedMetricsProvider provider;
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    mode.image_ = reinterpret_cast<lv_obj_t *>(&mode);
+    mode.dirty_count_ = 0;
+    mode.drawn_needle_value_ = -1.0f;
+    mode.drawn_decode_tenths_ = 0;
+    mode.drawn_prefill_value_ = 0;
+    mode.needle_value_ = 100.0f;
+    mode.prefill_value_ = 0.0f;
+
+    constexpr int32_t sentinel_x = 130;
+    constexpr int32_t sentinel_y = 280;
+    const uint16_t sentinel = winter::pack_color(winter::Color{201, 102, 53});
+    mode.frame_[sentinel_y * 360 + sentinel_x] = sentinel;
+    mode.render_numbers();
+
+    expect(mode.frame_[sentinel_y * 360 + sentinel_x] == sentinel,
+           "unchanged numeric well was redrawn");
+    expect(mode.drawn_decode_tenths_ == 1000 && mode.drawn_prefill_value_ == 0,
+           "numeric values were not tracked independently");
+    bool decode_dirty = false;
+    bool prefill_dirty = false;
+    for(uint8_t i = 0; i < mode.dirty_count_; ++i) {
+        const lv_area_t & area = mode.dirty_[i];
+        if(area.x1 == 108 && area.y1 == 214 && area.x2 == 252 && area.y2 == 246)
+            decode_dirty = true;
+        if(area.x1 == 124 && area.y1 == 272 && area.x2 == 236 && area.y2 == 297)
+            prefill_dirty = true;
+    }
+    expect(decode_dirty && !prefill_dirty, "numeric invalidation was not selective");
+    mode.image_ = nullptr;
+}
+
+void expect_display_matches(lv_display_t * display, SpeedometerMode & mode, int frame)
+{
+    lv_refr_now(display);
+    for(int i = 0; i < 360 * 360; ++i) {
+        if(flushed_screen[i] != mode.frame_[i]) {
+            std::cerr << "display mismatch at frame " << frame << ", pixel " << i << '\n';
+            throw std::runtime_error("invalidated pixels did not reach the display");
+        }
+    }
+}
+
+void test_display_invalidation_preserves_every_frame()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 90 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, display_flush_cb);
+    flushed_screen.assign(360 * 360, 0);
+
+    SimulatedMetricsProvider provider;
+    SpeedometerMode mode(provider);
+    expect(mode.create(lv_screen_active()), "speedometer creation failed");
+    lv_timer_pause(mode.timer_);
+    expect_display_matches(display, mode, -1);
+    for(int frame = 0; frame < 300; ++frame) {
+        if(frame == 150)
+            provider.set_scenario(SimulatedMetricsProvider::Scenario::Maximum);
+        mode.tick();
+        expect_display_matches(display, mode, frame);
+    }
+
+    mode.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
 } /* namespace */
 
 int main()
@@ -177,6 +302,9 @@ int main()
         test_peak_move_preserves_lit_arc();
         test_arc_dirty_areas_stay_separate();
         test_non_finite_samples_are_clamped_to_zero();
+        test_timer_accumulates_elapsed_time_with_bounded_catch_up();
+        test_numeric_update_leaves_unchanged_well_untouched();
+        test_display_invalidation_preserves_every_frame();
         std::cout << "speedometer tests passed\n";
         return 0;
     }

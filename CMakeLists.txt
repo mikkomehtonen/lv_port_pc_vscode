@@ -262,6 +262,27 @@ add_custom_target(check_application
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 
+add_executable(view_lifecycle_tests EXCLUDE_FROM_ALL
+  tests/view_lifecycle_test.cpp
+  src/app.cpp
+  src/snow_globe.cpp
+  src/speedometer.cpp
+  src/instrument_scene.cpp
+  src/simulated_metrics.cpp
+  src/platform.cpp
+  src/scene.cpp)
+target_include_directories(view_lifecycle_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(view_lifecycle_tests PRIVATE lvgl)
+if(NOT WIN32)
+  target_link_libraries(view_lifecycle_tests PRIVATE m pthread)
+endif()
+
+add_custom_target(check_view_lifecycle
+  COMMAND $<TARGET_FILE:view_lifecycle_tests>
+  DEPENDS view_lifecycle_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
 # Run from the project root so the "A:ui" asset path resolves to ui/.
 add_custom_target(run
   COMMAND $<TARGET_FILE:${PROJECT_NAME}>

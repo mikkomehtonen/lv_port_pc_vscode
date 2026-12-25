@@ -16,10 +16,14 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kTickSeconds = 1.0f / 30.0f;
+constexpr uint32_t kMaxTimerElapsedMs = 250;
 constexpr float kGaugeStart = 150.0f;
 constexpr float kGaugeSweep = 240.0f;
 constexpr float kNeedleLength = 116.0f;
 constexpr float kHubRadius = 20.0f;
+constexpr lv_area_t kDecodeArea{108, 214, 252, 246};
+constexpr lv_area_t kPrefillArea{124, 272, 236, 297};
+constexpr int32_t kNeedleBandPixels = 360 / kNeedleBandCount;
 
 struct Point {
     float x;
@@ -33,6 +37,16 @@ struct PolygonMask {
     int32_t width;
     int32_t height;
 };
+
+void reset_needle_bands(NeedleBandMask & bands)
+{
+    for(int32_t i = 0; i < kNeedleBandCount; ++i) {
+        bands.x_band_y_min[i] = 360;
+        bands.x_band_y_max[i] = -1;
+        bands.y_band_x_min[i] = 360;
+        bands.y_band_x_max[i] = -1;
+    }
+}
 
 float clamp_float(float value, float minimum, float maximum)
 {
@@ -101,22 +115,18 @@ bool area_contains(const lv_area_t & outer, const lv_area_t & inner)
            outer.x2 >= inner.x2 && outer.y2 >= inner.y2;
 }
 
-bool overlaps_numeric_well(const lv_area_t & area)
+template<std::size_t Count>
+void fill_polygon(uint16_t * pixels, const Point (&points)[Count],
+                  Color color, uint8_t alpha, PolygonMask * mask = nullptr,
+                  NeedleBandMask * bands = nullptr)
 {
-    const lv_area_t decode_area{108, 214, 252, 246};
-    const lv_area_t prefill_area{124, 272, 236, 297};
-    return areas_overlap(area, decode_area) || areas_overlap(area, prefill_area);
-}
-
-void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
-                  Color color, uint8_t alpha, PolygonMask * mask = nullptr)
-{
-    if(count < 3 || alpha == 0) return;
+    static_assert(Count >= 3, "a polygon needs at least three points");
+    if(alpha == 0) return;
     float min_x = points[0].x;
     float max_x = points[0].x;
     float min_y = points[0].y;
     float max_y = points[0].y;
-    for(std::size_t i = 1; i < count; ++i) {
+    for(std::size_t i = 1; i < Count; ++i) {
         min_x = std::min(min_x, points[i].x);
         max_x = std::max(max_x, points[i].x);
         min_y = std::min(min_y, points[i].y);
@@ -124,26 +134,59 @@ void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
     }
     const lv_area_t area = clipped_area(min_x - 1.0f, min_y - 1.0f, max_x + 1.0f, max_y + 1.0f);
     if(area.x1 > area.x2 || area.y1 > area.y2) return;
+
+    /* Evaluate each polygon edge once per sub-row instead of once for every
+     * subsample. The crossing parity is identical to the original point-in-
+     * polygon test, including its 2x2 antialiasing coverage. */
     for(int32_t y = area.y1; y <= area.y2; ++y) {
+        float intersections[2][Count];
+        std::size_t intersection_counts[2]{};
+        for(int sy = 0; sy < 2; ++sy) {
+            const float py = y + 0.25f + sy * 0.5f;
+            for(std::size_t i = 0, j = Count - 1; i < Count; j = i++) {
+                const Point & a = points[i];
+                const Point & b = points[j];
+                if((a.y > py) != (b.y > py)) {
+                    intersections[sy][intersection_counts[sy]++] =
+                        (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x;
+                }
+            }
+            for(std::size_t i = 1; i < intersection_counts[sy]; ++i) {
+                const float value = intersections[sy][i];
+                std::size_t j = i;
+                while(j > 0 && intersections[sy][j - 1] > value) {
+                    intersections[sy][j] = intersections[sy][j - 1];
+                    --j;
+                }
+                intersections[sy][j] = value;
+            }
+        }
+
         for(int32_t x = area.x1; x <= area.x2; ++x) {
             int inside = 0;
             for(int sy = 0; sy < 2; ++sy) {
                 for(int sx = 0; sx < 2; ++sx) {
                     const float px = x + 0.25f + sx * 0.5f;
-                    const float py = y + 0.25f + sy * 0.5f;
                     bool hit = false;
-                    for(std::size_t i = 0, j = count - 1; i < count; j = i++) {
-                        const Point & a = points[i];
-                        const Point & b = points[j];
-                        if(((a.y > py) != (b.y > py)) &&
-                           (px < (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x)) {
-                            hit = !hit;
-                        }
+                    for(std::size_t i = 0; i < intersection_counts[sy]; ++i) {
+                        if(px < intersections[sy][i]) hit = !hit;
                     }
                     if(hit) ++inside;
                 }
             }
             if(inside != 0) {
+                if(bands != nullptr) {
+                    const int32_t x_band = x * kNeedleBandCount / 360;
+                    bands->x_band_y_min[x_band] = std::min(bands->x_band_y_min[x_band],
+                                                           static_cast<int16_t>(y));
+                    bands->x_band_y_max[x_band] = std::max(bands->x_band_y_max[x_band],
+                                                           static_cast<int16_t>(y));
+                    const int32_t y_band = y * kNeedleBandCount / 360;
+                    bands->y_band_x_min[y_band] = std::min(bands->y_band_x_min[y_band],
+                                                           static_cast<int16_t>(x));
+                    bands->y_band_x_max[y_band] = std::max(bands->y_band_x_max[y_band],
+                                                           static_cast<int16_t>(x));
+                }
                 blend_pixel(&pixels[y * 360 + x], color,
                             static_cast<uint8_t>(static_cast<uint16_t>(alpha) * inside / 4));
                 if(mask != nullptr && x >= mask->x && x < mask->x + mask->width &&
@@ -225,6 +268,8 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     tick_count_ = 0;
     startup_tick_ = 0;
     startup_active_ = true;
+    numeric_update_pending_ = false;
+    timer_remainder_ = 0.0f;
     target_ = MetricsSample{};
     peak_value_ = 0.0f;
     peak_hold_ticks_ = 0;
@@ -232,6 +277,7 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     drawn_peak_alpha_ = 0;
     std::memset(drawn_peak_mask_, 0, sizeof(drawn_peak_mask_));
     drawn_needle_value_ = -1.0f;
+    reset_needle_bands(drawn_needle_bands_);
     drawn_decode_tenths_ = -1;
     drawn_prefill_value_ = -1;
     dirty_count_ = 0;
@@ -244,6 +290,7 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     submit_dirty();
     const lv_area_t full_area{0, 0, kWidth - 1, kHeight - 1};
     lv_obj_invalidate_area(image_, &full_area);
+    last_timer_tick_ = lv_tick_get();
     lv_timer_ready(timer_);
     return true;
 }
@@ -437,6 +484,31 @@ void SpeedometerMode::restore_area(const lv_area_t & area)
     }
 }
 
+void SpeedometerMode::add_needle_bands(const NeedleBandMask & bands, bool split_x)
+{
+    /* Fixed bands are disjoint, so LVGL cannot join them into the large box
+     * produced by one needle bounding rectangle. Each rectangle is tight to
+     * the actual rasterized pixels in its band. */
+    for(int32_t band = 0; band < kNeedleBandCount; ++band) {
+        if(split_x) {
+            if(bands.x_band_y_min[band] > bands.x_band_y_max[band]) continue;
+            const int32_t x1 = band * kNeedleBandPixels;
+            const lv_area_t area{x1, bands.x_band_y_min[band],
+                                 std::min(x1 + kNeedleBandPixels - 1, 359),
+                                 bands.x_band_y_max[band]};
+            add_dirty(area);
+        }
+        else {
+            if(bands.y_band_x_min[band] > bands.y_band_x_max[band]) continue;
+            const int32_t y1 = band * kNeedleBandPixels;
+            const lv_area_t area{bands.y_band_x_min[band], y1,
+                                 bands.y_band_x_max[band],
+                                 std::min(y1 + kNeedleBandPixels - 1, 359)};
+            add_dirty(area);
+        }
+    }
+}
+
 void SpeedometerMode::add_dirty(const lv_area_t & area)
 {
     if(area.x1 > area.x2 || area.y1 > area.y2 || image_ == nullptr) return;
@@ -475,14 +547,22 @@ bool SpeedometerMode::render_arc()
     return changed;
 }
 
-void SpeedometerMode::render_arc_segment(int32_t index)
+void SpeedometerMode::render_arc_segment(int32_t index, const lv_area_t * clip)
 {
     const uint8_t intensity = segment_intensity(index);
     const lv_area_t area = segment_area(index);
+    lv_area_t render_area = area;
+    if(clip != nullptr) {
+        render_area.x1 = std::max(area.x1, clip->x1);
+        render_area.y1 = std::max(area.y1, clip->y1);
+        render_area.x2 = std::min(area.x2, clip->x2);
+        render_area.y2 = std::min(area.y2, clip->y2);
+        if(render_area.x1 > render_area.x2 || render_area.y1 > render_area.y2) return;
+    }
     const Color tint = instrument_prefill_segment_color(static_cast<uint8_t>(index));
     const Color rim = instrument_prefill_segment_color(static_cast<uint8_t>(index), true);
-    for(int32_t y = area.y1; y <= area.y2; ++y) {
-        for(int32_t x = area.x1; x <= area.x2; ++x) {
+    for(int32_t y = render_area.y1; y <= render_area.y2; ++y) {
+        for(int32_t x = render_area.x1; x <= render_area.x2; ++x) {
             const float dx = x + 0.5f - 180.0f;
             const float dy = y + 0.5f - 180.0f;
             const float radius = std::sqrt(dx * dx + dy * dy);
@@ -504,19 +584,25 @@ void SpeedometerMode::render_arc_segment(int32_t index)
             }
         }
     }
-    previous_segment_intensity_[index] = intensity;
-    add_dirty(area);
+    if(clip == nullptr) {
+        previous_segment_intensity_[index] = intensity;
+        add_dirty(area);
+    }
+    else {
+        add_dirty(render_area);
+    }
 }
 
 void SpeedometerMode::render_arc_segments_in_area(const lv_area_t & area)
 {
     for(int32_t i = 0; i < kSegmentCount; ++i) {
-        if(areas_overlap(area, segment_area(i))) render_arc_segment(i);
+        if(areas_overlap(area, segment_area(i))) render_arc_segment(i, &area);
     }
 }
 
-void SpeedometerMode::draw_needle(float value)
+void SpeedometerMode::draw_needle(float value, NeedleBandMask * bands)
 {
+    if(bands != nullptr) reset_needle_bands(*bands);
     const float angle = kGaugeStart + clamp_float(value, 0.0f, kDecodeMaximum) *
                                       kGaugeSweep / kDecodeMaximum;
     float dx = 0.0f;
@@ -540,9 +626,9 @@ void SpeedometerMode::draw_needle(float value)
         {center.x + dx * (kNeedleLength - 7.0f) - px * 0.45f,
          center.y + dy * (kNeedleLength - 7.0f) - py * 0.45f},
         {center.x + dx * 5.0f - px * 1.1f, center.y + dy * 5.0f - py * 1.1f}};
-    fill_polygon(frame_, shadow, 4, Color{0, 0, 0}, 190);
-    fill_polygon(frame_, body, 4, Color{238, 82, 15}, 255);
-    fill_polygon(frame_, highlight, 4, Color{255, 184, 60}, 255);
+    fill_polygon(frame_, shadow, Color{0, 0, 0}, 190, nullptr, bands);
+    fill_polygon(frame_, body, Color{238, 82, 15}, 255, nullptr, bands);
+    fill_polygon(frame_, highlight, Color{255, 184, 60}, 255, nullptr, bands);
 }
 
 void SpeedometerMode::restore_needle(float value)
@@ -556,17 +642,41 @@ void SpeedometerMode::render_needle()
 {
     if(drawn_needle_value_ >= 0.0f &&
        std::fabs(drawn_needle_value_ - needle_value_) < 0.005f) return;
-    if(drawn_needle_value_ >= 0.0f) {
+    const bool has_needle = drawn_needle_value_ >= 0.0f;
+    if(has_needle) {
         restore_needle(drawn_needle_value_);
-        add_dirty(drawn_needle_area_);
-        /* The old needle may have crossed a numeric well. Restore the
-         * numbers underneath before drawing the new foreground needle. */
-        if(overlaps_numeric_well(drawn_needle_area_))
-            draw_numbers(drawn_decode_tenths_, drawn_prefill_value_);
+        /* The old needle may have crossed a numeric well. Restore only the
+         * wells whose contents were covered before drawing the new needle. */
+        if(areas_overlap(drawn_needle_area_, kDecodeArea))
+            draw_decode_value(drawn_decode_tenths_);
+        if(areas_overlap(drawn_needle_area_, kPrefillArea))
+            draw_prefill_value(drawn_prefill_value_);
     }
-    draw_needle(needle_value_);
-    drawn_needle_area_ = needle_area(needle_value_);
-    add_dirty(drawn_needle_area_);
+
+    NeedleBandMask new_bands;
+    draw_needle(needle_value_, &new_bands);
+    const lv_area_t new_area = needle_area(needle_value_);
+    const bool split_x = new_area.x2 - new_area.x1 >= new_area.y2 - new_area.y1;
+    NeedleBandMask dirty_bands = new_bands;
+    if(has_needle) {
+        for(int32_t i = 0; i < kNeedleBandCount; ++i) {
+            if(split_x) {
+                dirty_bands.x_band_y_min[i] = std::min(dirty_bands.x_band_y_min[i],
+                                                       drawn_needle_bands_.x_band_y_min[i]);
+                dirty_bands.x_band_y_max[i] = std::max(dirty_bands.x_band_y_max[i],
+                                                       drawn_needle_bands_.x_band_y_max[i]);
+            }
+            else {
+                dirty_bands.y_band_x_min[i] = std::min(dirty_bands.y_band_x_min[i],
+                                                       drawn_needle_bands_.y_band_x_min[i]);
+                dirty_bands.y_band_x_max[i] = std::max(dirty_bands.y_band_x_max[i],
+                                                       drawn_needle_bands_.y_band_x_max[i]);
+            }
+        }
+    }
+    add_needle_bands(dirty_bands, split_x);
+    drawn_needle_area_ = new_area;
+    drawn_needle_bands_ = new_bands;
     instrument_restore_hub(frame_, background_);
     add_dirty(clipped_area(180.0f - kHubRadius - 1.0f, 180.0f - kHubRadius - 1.0f,
                            180.0f + kHubRadius + 1.0f, 180.0f + kHubRadius + 1.0f));
@@ -595,7 +705,7 @@ void SpeedometerMode::draw_peak(float value, uint8_t alpha, const lv_area_t & ar
     const int32_t height = area.y2 - area.y1 + 1;
     if(width <= 0 || height <= 0 || width > kPeakMaskSize || height > kPeakMaskSize) return;
     PolygonMask mask{drawn_peak_mask_, area.x1, area.y1, width, height};
-    fill_polygon(frame_, marker, 4, Color{255, 157, 60}, alpha, &mask);
+    fill_polygon(frame_, marker, Color{255, 157, 60}, alpha, &mask);
 }
 
 void SpeedometerMode::restore_peak()
@@ -638,14 +748,18 @@ void SpeedometerMode::render_peak(bool force)
     drawn_peak_alpha_ = alpha;
 }
 
-void SpeedometerMode::draw_numbers(int32_t decode_tenths, int32_t prefill_integer)
+void SpeedometerMode::draw_decode_value(int32_t decode_tenths)
 {
     draw_instrument_decode_value(frame_, background_, static_cast<uint16_t>(
         std::clamp<int32_t>(decode_tenths, 0,
                             static_cast<int32_t>(kDecodeMaximum * 10.0f))));
+    drawn_decode_tenths_ = decode_tenths;
+}
+
+void SpeedometerMode::draw_prefill_value(int32_t prefill_integer)
+{
     draw_instrument_prefill_value(frame_, background_, static_cast<uint16_t>(
         std::clamp<int32_t>(prefill_integer, 0, static_cast<int32_t>(kPrefillMaximum))));
-    drawn_decode_tenths_ = decode_tenths;
     drawn_prefill_value_ = prefill_integer;
 }
 
@@ -653,22 +767,34 @@ void SpeedometerMode::render_numbers()
 {
     const int32_t decode_tenths = static_cast<int32_t>(needle_value_ * 10.0f + 0.5f);
     const int32_t prefill_integer = static_cast<int32_t>(prefill_value_ + 0.5f);
-    if(decode_tenths == drawn_decode_tenths_ && prefill_integer == drawn_prefill_value_) return;
+    const bool decode_changed = decode_tenths != drawn_decode_tenths_;
+    const bool prefill_changed = prefill_integer != drawn_prefill_value_;
+    if(!decode_changed && !prefill_changed) return;
 
-    const lv_area_t decode_area{108, 214, 252, 246};
-    const lv_area_t prefill_area{124, 272, 236, 297};
-    add_dirty(decode_area);
-    add_dirty(prefill_area);
+    const bool has_needle = drawn_needle_value_ >= 0.0f;
+    const bool decode_overlap = has_needle && areas_overlap(drawn_needle_area_, kDecodeArea);
+    const bool prefill_overlap = has_needle && areas_overlap(drawn_needle_area_, kPrefillArea);
 
-    /* Numeric helpers restore their complete wells. Remove the old needle
-     * first, then composite it once above the new digits so its translucent
-     * shadow is not blended twice. */
-    if(drawn_needle_value_ >= 0.0f) {
+    /* Restore and composite the needle that is actually on screen. If it
+     * covers a well, that well must be redrawn even when only the other
+     * well's value changed. */
+    const bool composite_needle = decode_overlap || prefill_overlap;
+    const bool redraw_decode = decode_changed || decode_overlap;
+    const bool redraw_prefill = prefill_changed || prefill_overlap;
+
+    if(redraw_decode) add_dirty(kDecodeArea);
+    if(redraw_prefill) add_dirty(kPrefillArea);
+    if(composite_needle) {
         restore_needle(drawn_needle_value_);
-        add_dirty(drawn_needle_area_);
+        const bool split_x = drawn_needle_area_.x2 - drawn_needle_area_.x1 >=
+                             drawn_needle_area_.y2 - drawn_needle_area_.y1;
+        add_needle_bands(drawn_needle_bands_, split_x);
     }
-    draw_numbers(decode_tenths, prefill_integer);
-    if(drawn_needle_value_ >= 0.0f) {
+
+    if(redraw_decode) draw_decode_value(decode_tenths);
+    if(redraw_prefill) draw_prefill_value(prefill_integer);
+
+    if(composite_needle) {
         draw_needle(drawn_needle_value_);
         instrument_restore_hub(frame_, background_);
         add_dirty(clipped_area(180.0f - kHubRadius - 1.0f, 180.0f - kHubRadius - 1.0f,
@@ -685,9 +811,8 @@ void SpeedometerMode::render_dynamic()
     render_needle();
 }
 
-void SpeedometerMode::tick()
+void SpeedometerMode::advance()
 {
-    if(!created_) return;
     const MetricsSample sample = provider_.update(kTickSeconds);
     if(startup_active_) update_startup();
     else target_ = sample;
@@ -697,9 +822,40 @@ void SpeedometerMode::tick()
     update_prefill(target_.prefill_tok_s);
     if(!startup_active_) update_peak(target_.decode_tok_s);
     ++tick_count_;
+    if(tick_count_ % kNumericIntervalTicks == 0) numeric_update_pending_ = true;
+}
+
+void SpeedometerMode::render_frame()
+{
     render_dynamic();
-    if(tick_count_ % kNumericIntervalTicks == 0) render_numbers();
+    if(numeric_update_pending_) {
+        render_numbers();
+        numeric_update_pending_ = false;
+    }
     submit_dirty();
+}
+
+void SpeedometerMode::tick()
+{
+    if(!created_) return;
+    advance();
+    render_frame();
+}
+
+void SpeedometerMode::advance_timer(uint32_t elapsed_ms)
+{
+    if(!created_ || elapsed_ms == 0) return;
+    /* Normal callbacks use the measured LVGL tick. The clamp only prevents a
+     * pathological stall from causing an unbounded catch-up loop. */
+    const uint32_t clamped_ms = std::min(elapsed_ms, kMaxTimerElapsedMs);
+    timer_remainder_ += static_cast<float>(clamped_ms) / 1000.0f;
+    int32_t steps = 0;
+    while(timer_remainder_ >= kTickSeconds) {
+        advance();
+        timer_remainder_ -= kTickSeconds;
+        ++steps;
+    }
+    if(steps != 0) render_frame();
 }
 
 void SpeedometerMode::press()
@@ -710,7 +866,10 @@ void SpeedometerMode::press()
 void SpeedometerMode::timer_callback(lv_timer_t * timer)
 {
     auto * self = static_cast<SpeedometerMode *>(lv_timer_get_user_data(timer));
-    if(self != nullptr) self->tick();
+    if(self == nullptr) return;
+    const uint32_t now = lv_tick_get();
+    self->advance_timer(lv_tick_elaps(self->last_timer_tick_));
+    self->last_timer_tick_ = now;
 }
 
 } /* namespace winter */

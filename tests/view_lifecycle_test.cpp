@@ -1,0 +1,134 @@
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+
+#include "app.h"
+#include "instrument_scene.h"
+#include "scene.h"
+#include "simulated_metrics.h"
+#define private public
+#include "snow_globe.h"
+#include "speedometer.h"
+#undef private
+
+namespace {
+
+void expect(bool condition, const char * message)
+{
+    if(!condition) throw std::runtime_error(message);
+}
+
+struct CountingProvider final : winter::MetricsProvider {
+    winter::SimulatedMetricsProvider simulated;
+    int updates = 0;
+
+    winter::MetricsSample update(float elapsed_seconds) override
+    {
+        ++updates;
+        return simulated.update(elapsed_seconds);
+    }
+};
+
+int timer_count(const void * user_data)
+{
+    int count = 0;
+    for(lv_timer_t * timer = lv_timer_get_next(nullptr); timer != nullptr;
+        timer = lv_timer_get_next(timer)) {
+        if(lv_timer_get_user_data(timer) == user_data) ++count;
+    }
+    return count;
+}
+
+void flush_cb(lv_display_t * display, const lv_area_t *, uint8_t *)
+{
+    lv_display_flush_ready(display);
+}
+
+void advance_timers()
+{
+    for(int i = 0; i < 3; ++i) {
+        lv_tick_inc(40);
+        lv_timer_handler();
+    }
+}
+
+void test_repeated_view_switching()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 90 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    CountingProvider provider;
+    winter::SnowGlobeMode snow;
+    winter::SpeedometerMode speedometer(provider);
+    winter::Application application;
+    expect(application.start(snow, speedometer, false), "initial view start failed");
+    expect(snow.created_ && !speedometer.created_, "wrong initial view");
+    expect(timer_count(&snow) == 1 && timer_count(&speedometer) == 0,
+           "initial view timer count is incorrect");
+
+    advance_timers();
+    expect(snow.tick_count_ > 0, "active snow globe did not animate");
+    expect(speedometer.tick_count_ == 0 && provider.updates == 0,
+           "inactive speedometer performed work");
+
+    for(int step = 0; step < 6; ++step) {
+        expect(application.switch_view(), "view switch failed");
+        const bool speedometer_active = step % 2 == 0;
+        expect(speedometer.created_ == speedometer_active &&
+               snow.created_ == !speedometer_active, "wrong active view after switch");
+        expect(timer_count(&speedometer) == (speedometer_active ? 1 : 0) &&
+               timer_count(&snow) == (speedometer_active ? 0 : 1),
+               "view switch duplicated or leaked a timer");
+        const bool inactive_resources_released = speedometer_active ?
+            (snow.image_ == nullptr && snow.background_ == nullptr && snow.frame_ == nullptr) :
+            (speedometer.image_ == nullptr && speedometer.background_ == nullptr &&
+             speedometer.frame_ == nullptr);
+        expect(inactive_resources_released, "inactive view retained rendering resources");
+
+        const int inactive_ticks = speedometer_active ? snow.tick_count_ : speedometer.tick_count_;
+        const int updates_before = provider.updates;
+        advance_timers();
+        if(speedometer_active) {
+            expect(snow.tick_count_ == inactive_ticks,
+                   "snow physics ran while the speedometer was visible");
+            expect(speedometer.tick_count_ > 0, "active speedometer did not animate");
+            expect(provider.updates > updates_before,
+                   "active speedometer did not update metrics");
+        }
+        else {
+            expect(speedometer.tick_count_ == inactive_ticks,
+                   "speedometer animation ran while snow was visible");
+            expect(provider.updates == updates_before,
+                   "simulated metrics updated while snow was visible");
+            expect(snow.tick_count_ > 0, "active snow globe did not animate after switch");
+        }
+    }
+
+    application.destroy();
+    expect(!snow.created_ && !speedometer.created_, "destroy left a view active");
+    expect(timer_count(&snow) == 0 && timer_count(&speedometer) == 0,
+           "destroy left a mode timer registered");
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+} /* namespace */
+
+int main()
+{
+    try {
+        test_repeated_view_switching();
+        std::cout << "view lifecycle tests passed\n";
+        return 0;
+    }
+    catch(const std::exception & error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
