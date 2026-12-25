@@ -101,8 +101,8 @@ void instrument_draw_prefill_segment(uint16_t * frame, uint8_t index,
                                      uint8_t intensity);
 
 /* Draw a bright-orange metallic needle of length 116 for a decode value. Draw
- * the needle before instrument_restore_hub(), and before the numeric helpers if
- * a needle crosses a numeric well. Values outside the range are clamped. */
+ * numeric values first, then draw the needle and its shadow above them, and
+ * restore the hub last. Values outside the range are clamped. */
 void instrument_draw_needle(uint16_t * frame, double value);
 
 /* Draw a local 5x7 bitmap string with its top-left corner at (x,y). scale is

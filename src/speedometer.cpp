@@ -60,20 +60,21 @@ bool areas_overlap(const lv_area_t & a, const lv_area_t & b)
            a.y1 <= b.y2 + 2 && b.y1 <= a.y2 + 2;
 }
 
+bool overlaps_numeric_well(const lv_area_t & area)
+{
+    const lv_area_t decode_area{108, 214, 252, 246};
+    const lv_area_t prefill_area{124, 272, 236, 297};
+    return areas_overlap(area, decode_area) || areas_overlap(area, prefill_area);
+}
+
 lv_area_t join_areas(const lv_area_t & a, const lv_area_t & b)
 {
     return lv_area_t{std::min(a.x1, b.x1), std::min(a.y1, b.y1),
                      std::max(a.x2, b.x2), std::max(a.y2, b.y2)};
 }
 
-bool in_numeric_well(int32_t x, int32_t y)
-{
-    return (x >= 108 && x <= 252 && y >= 214 && y <= 246) ||
-           (x >= 124 && x <= 236 && y >= 272 && y <= 297);
-}
-
 void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
-                  Color color, uint8_t alpha, bool preserve_numeric = false)
+                  Color color, uint8_t alpha)
 {
     if(count < 3 || alpha == 0) return;
     float min_x = points[0].x;
@@ -90,7 +91,6 @@ void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
     if(area.x1 > area.x2 || area.y1 > area.y2) return;
     for(int32_t y = area.y1; y <= area.y2; ++y) {
         for(int32_t x = area.x1; x <= area.x2; ++x) {
-            if(preserve_numeric && in_numeric_well(x, y)) continue;
             int inside = 0;
             for(int sy = 0; sy < 2; ++sy) {
                 for(int sx = 0; sx < 2; ++sx) {
@@ -482,46 +482,16 @@ void SpeedometerMode::draw_needle(float value)
         {center.x + dx * (kNeedleLength - 7.0f) - px * 0.45f,
          center.y + dy * (kNeedleLength - 7.0f) - py * 0.45f},
         {center.x + dx * 5.0f - px * 1.1f, center.y + dy * 5.0f - py * 1.1f}};
-    fill_polygon(frame_, shadow, 4, Color{0, 0, 0}, 190, true);
-    fill_polygon(frame_, body, 4, Color{238, 82, 15}, 255, true);
-    fill_polygon(frame_, highlight, 4, Color{255, 184, 60}, 255, true);
+    fill_polygon(frame_, shadow, 4, Color{0, 0, 0}, 190);
+    fill_polygon(frame_, body, 4, Color{238, 82, 15}, 255);
+    fill_polygon(frame_, highlight, 4, Color{255, 184, 60}, 255);
 }
 
 void SpeedometerMode::restore_needle(float value)
 {
-    const float angle = kGaugeStart + clamp_float(value, 0.0f, kDecodeMaximum) *
-                                      kGaugeSweep / kDecodeMaximum;
-    float dx = 0.0f;
-    float dy = 0.0f;
-    gauge_direction(angle, dx, dy);
-    const float tail_x = 180.0f - dx * 15.0f;
-    const float tail_y = 180.0f - dy * 15.0f;
-    const float tip_x = 180.0f + dx * (kNeedleLength + 2.0f);
-    const float tip_y = 180.0f + dy * (kNeedleLength + 2.0f);
-    const float vx = tip_x - tail_x;
-    const float vy = tip_y - tail_y;
-    const float length_squared = vx * vx + vy * vy;
-    const lv_area_t area = needle_area(value);
-    for(int32_t y = area.y1; y <= area.y2; ++y) {
-        for(int32_t x = area.x1; x <= area.x2; ++x) {
-            if(in_numeric_well(x, y)) continue;
-            const float px = x + 0.5f;
-            const float py = y + 0.5f;
-            float t = length_squared > 0.0f ? ((px - tail_x) * vx + (py - tail_y) * vy) /
-                                               length_squared : 0.0f;
-            t = clamp_float(t, 0.0f, 1.0f);
-            const float nearest_x = tail_x + t * vx;
-            const float nearest_y = tail_y + t * vy;
-            const float shadow_x = nearest_x + 2.0f;
-            const float shadow_y = nearest_y + 3.0f;
-            const float main_distance = (px - nearest_x) * (px - nearest_x) +
-                                        (py - nearest_y) * (py - nearest_y);
-            const float shadow_distance = (px - shadow_x) * (px - shadow_x) +
-                                          (py - shadow_y) * (py - shadow_y);
-            if(std::min(main_distance, shadow_distance) <= 8.0f * 8.0f)
-                frame_[y * 360 + x] = background_[y * 360 + x];
-        }
-    }
+    /* Restore the whole bounds so antialiased shadow pixels cannot be left
+     * behind. Numeric wells are composited again by the caller. */
+    restore_area(needle_area(value));
 }
 
 void SpeedometerMode::render_needle()
@@ -531,6 +501,10 @@ void SpeedometerMode::render_needle()
     if(drawn_needle_value_ >= 0.0f) {
         restore_needle(drawn_needle_value_);
         add_dirty(drawn_needle_area_);
+        /* The old needle may have crossed a numeric well. Restore the
+         * numbers underneath before drawing the new foreground needle. */
+        if(overlaps_numeric_well(drawn_needle_area_))
+            draw_numbers(drawn_decode_tenths_, drawn_prefill_value_);
     }
     draw_needle(needle_value_);
     drawn_needle_area_ = needle_area(needle_value_);
@@ -581,6 +555,16 @@ void SpeedometerMode::render_peak()
     drawn_peak_alpha_ = alpha;
 }
 
+void SpeedometerMode::draw_numbers(int32_t decode_tenths, int32_t prefill_integer)
+{
+    draw_instrument_decode_value(frame_, background_, static_cast<uint16_t>(
+        std::max(0, std::min(decode_tenths, static_cast<int32_t>(kDecodeMaximum * 10.0f)))));
+    draw_instrument_prefill_value(frame_, background_, static_cast<uint16_t>(
+        std::max(0, std::min(prefill_integer, static_cast<int32_t>(kPrefillMaximum)))));
+    drawn_decode_tenths_ = decode_tenths;
+    drawn_prefill_value_ = prefill_integer;
+}
+
 void SpeedometerMode::render_numbers()
 {
     const int32_t decode_tenths = static_cast<int32_t>(needle_value_ * 10.0f + 0.5f);
@@ -591,12 +575,21 @@ void SpeedometerMode::render_numbers()
     const lv_area_t prefill_area{124, 272, 236, 297};
     add_dirty(decode_area);
     add_dirty(prefill_area);
-    draw_instrument_decode_value(frame_, background_, static_cast<uint16_t>(
-        std::min(decode_tenths, static_cast<int32_t>(kDecodeMaximum * 10.0f))));
-    draw_instrument_prefill_value(frame_, background_, static_cast<uint16_t>(
-        std::min(prefill_integer, static_cast<int32_t>(kPrefillMaximum))));
-    drawn_decode_tenths_ = decode_tenths;
-    drawn_prefill_value_ = prefill_integer;
+
+    /* Numeric helpers restore their complete wells. Remove the old needle
+     * first, then composite it once above the new digits so its translucent
+     * shadow is not blended twice. */
+    if(drawn_needle_value_ >= 0.0f) {
+        restore_needle(drawn_needle_value_);
+        add_dirty(drawn_needle_area_);
+    }
+    draw_numbers(decode_tenths, prefill_integer);
+    if(drawn_needle_value_ >= 0.0f) {
+        draw_needle(drawn_needle_value_);
+        instrument_restore_hub(frame_, background_);
+        add_dirty(clipped_area(180.0f - kHubRadius - 1.0f, 180.0f - kHubRadius - 1.0f,
+                               180.0f + kHubRadius + 1.0f, 180.0f + kHubRadius + 1.0f));
+    }
 }
 
 void SpeedometerMode::render_dynamic()

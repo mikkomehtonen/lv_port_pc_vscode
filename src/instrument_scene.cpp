@@ -373,7 +373,8 @@ void draw_numeric(uint16_t * frame, const uint16_t * background,
                   const char * text, InstrumentRect well, int y, uint8_t scale,
                   Color tint)
 {
-    /* Restore the exact fixed well, including any needle pixels crossing it. */
+    /* Restore the exact fixed well. Callers composite any foreground needle
+     * and its shadow again after drawing the digits. */
     instrument_restore_rect(frame, background, well);
     Canvas canvas(frame);
     canvas.set_rect_clip(well);

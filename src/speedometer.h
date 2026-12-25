@@ -81,6 +81,7 @@ private:
     void render_dynamic();
     void render_arc();
     void render_needle();
+    void draw_numbers(int32_t decode_tenths, int32_t prefill_integer);
     void render_numbers();
     void render_peak();
     void draw_needle(float value);
