@@ -16,3 +16,6 @@ firmware/secrets.yaml
 firmware/.esphome/
 
 .esphome
+
+# Stock vendor artifacts kept locally for reference only; never commit
+orig/
