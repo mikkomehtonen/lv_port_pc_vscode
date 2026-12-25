@@ -78,6 +78,10 @@ void render_instrument_scene(uint16_t * pixels);
  * degrees; each segment has a 4-degree pitch over the 240-degree sweep. */
 InstrumentSegmentGeometry instrument_prefill_segment_geometry(uint8_t index);
 
+/* Return the illuminated core/glow tint (rim == false) or rim tint for one
+ * prefill segment. The final twelve sockets use the baked orange high zone. */
+Color instrument_prefill_segment_color(uint8_t index, bool rim = false);
+
 /* Convert a decode value to a gauge angle. The default range is 0..500 and the
  * result is 150..390 degrees; RADAR360_DECODE_MAX_TOK_S changes the maximum.
  * Values outside the range are clamped; non-finite values map to the start. */

@@ -26,9 +26,23 @@ struct Point {
     float y;
 };
 
+struct PolygonMask {
+    uint8_t * pixels;
+    int32_t x;
+    int32_t y;
+    int32_t width;
+    int32_t height;
+};
+
 float clamp_float(float value, float minimum, float maximum)
 {
+    if(!std::isfinite(value)) return minimum;
     return std::max(minimum, std::min(maximum, value));
+}
+
+float finite_or_zero(float value)
+{
+    return std::isfinite(value) ? value : 0.0f;
 }
 
 float smooth_step(float value)
@@ -74,7 +88,7 @@ lv_area_t join_areas(const lv_area_t & a, const lv_area_t & b)
 }
 
 void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
-                  Color color, uint8_t alpha)
+                  Color color, uint8_t alpha, PolygonMask * mask = nullptr)
 {
     if(count < 3 || alpha == 0) return;
     float min_x = points[0].x;
@@ -111,25 +125,13 @@ void fill_polygon(uint16_t * pixels, const Point * points, std::size_t count,
             if(inside != 0) {
                 blend_pixel(&pixels[y * 360 + x], color,
                             static_cast<uint8_t>(static_cast<uint16_t>(alpha) * inside / 4));
+                if(mask != nullptr && x >= mask->x && x < mask->x + mask->width &&
+                   y >= mask->y && y < mask->y + mask->height) {
+                    mask->pixels[(y - mask->y) * mask->width + x - mask->x] = 1;
+                }
             }
         }
     }
-}
-
-bool segment_contains(int32_t index, int32_t x, int32_t y, bool core_only = false)
-{
-    const float dx = x + 0.5f - 180.0f;
-    const float dy = y + 0.5f - 180.0f;
-    const float radius = std::sqrt(dx * dx + dy * dy);
-    if(core_only ? (radius < 159.0f || radius > 170.0f) : (radius < 155.0f || radius > 175.0f))
-        return false;
-    float angle = std::atan2(dy, dx) * 180.0f / static_cast<float>(kPi);
-    if(angle < 0.0f) angle += 360.0f;
-    if(angle < kGaugeStart) angle += 360.0f;
-    const float relative = angle - kGaugeStart;
-    const float center = (index + 0.5f) * (kGaugeSweep / 60.0f);
-    const float half_width = core_only ? 1.45f : 1.75f;
-    return std::fabs(relative - center) <= half_width;
 }
 
 } /* namespace */
@@ -207,6 +209,7 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     peak_hold_ticks_ = 0;
     drawn_peak_value_ = -1.0f;
     drawn_peak_alpha_ = 0;
+    std::memset(drawn_peak_mask_, 0, sizeof(drawn_peak_mask_));
     drawn_needle_value_ = -1.0f;
     drawn_decode_tenths_ = -1;
     drawn_prefill_value_ = -1;
@@ -244,6 +247,20 @@ void SpeedometerMode::initialize_sine()
 {
     for(int32_t i = 0; i < 1024; ++i) {
         sine_[i] = static_cast<int16_t>(std::sin(i * 2.0 * kPi / 1024.0) * 32767.0);
+    }
+    const float pitch = kGaugeSweep / kSegmentCount;
+    for(int32_t i = 0; i < kSegmentCount; ++i) {
+        const float center = kGaugeStart + (i + 0.5f) * pitch;
+        for(int32_t type = 0; type < 2; ++type) {
+            const float half_width = type == 0 ? 1.45f : 1.75f;
+            float * directions = segment_directions_[i][type];
+            const Point lower = polar(center - half_width, 1.0f);
+            const Point upper = polar(center + half_width, 1.0f);
+            directions[0] = lower.x;
+            directions[1] = lower.y;
+            directions[2] = upper.x;
+            directions[3] = upper.y;
+        }
     }
 }
 
@@ -313,6 +330,7 @@ void SpeedometerMode::update_prefill(float target)
 
 void SpeedometerMode::update_peak(float value)
 {
+    value = finite_or_zero(value);
     if(value > peak_value_ + 0.01f) {
         peak_value_ = value;
         peak_hold_ticks_ = kPeakHoldTicks;
@@ -350,6 +368,20 @@ lv_area_t SpeedometerMode::segment_area(int32_t index) const
         }
     }
     return clipped_area(min_x - 1.0f, min_y - 1.0f, max_x + 1.0f, max_y + 1.0f);
+}
+
+bool SpeedometerMode::segment_contains(int32_t index, int32_t x, int32_t y, bool core_only) const
+{
+    const float dx = x + 0.5f - 180.0f;
+    const float dy = y + 0.5f - 180.0f;
+    const float radius = std::sqrt(dx * dx + dy * dy);
+    if(core_only ? (radius < 159.0f || radius > 170.0f) : (radius < 155.0f || radius > 175.0f))
+        return false;
+
+    const float * directions = segment_directions_[index][core_only ? 0 : 1];
+    const float lower_cross = directions[0] * dy - directions[1] * dx;
+    const float upper_cross = directions[2] * dy - directions[3] * dx;
+    return lower_cross >= 0.0f && upper_cross <= 0.0f;
 }
 
 lv_area_t SpeedometerMode::needle_area(float value) const
@@ -422,38 +454,56 @@ void SpeedometerMode::submit_dirty()
     dirty_count_ = 0;
 }
 
-void SpeedometerMode::render_arc()
+bool SpeedometerMode::render_arc()
 {
+    bool changed = false;
     for(int32_t i = 0; i < kSegmentCount; ++i) {
-        const uint8_t intensity = segment_intensity(i);
-        if(intensity == previous_segment_intensity_[i]) continue;
-        const lv_area_t area = segment_area(i);
-        restore_segment(i);
-        if(intensity != 0) {
-            for(int32_t y = area.y1; y <= area.y2; ++y) {
-                for(int32_t x = area.x1; x <= area.x2; ++x) {
-                    if(!segment_contains(i, x, y, true)) continue;
-                    const float dx = x + 0.5f - 180.0f;
-                    const float dy = y + 0.5f - 180.0f;
-                    const float radius = std::sqrt(dx * dx + dy * dy);
-                    const float edge = std::min(radius - 159.0f, 170.0f - radius);
-                    const uint8_t alpha = static_cast<uint8_t>(intensity *
-                        clamp_float(edge + 0.7f, 0.0f, 1.0f));
-                    blend_pixel(&frame_[y * 360 + x], Color{70, 238, 222}, alpha);
-                }
-            }
-            /* A restrained outer glow is part of the illuminated segment, not
-             * a runtime full-screen blur. */
-            for(int32_t y = area.y1; y <= area.y2; ++y) {
-                for(int32_t x = area.x1; x <= area.x2; ++x) {
-                    if(segment_contains(i, x, y, true) || !segment_contains(i, x, y)) continue;
-                    blend_pixel(&frame_[y * 360 + x], Color{20, 125, 137},
-                                static_cast<uint8_t>(intensity * 0.20f));
-                }
+        if(segment_intensity(i) == previous_segment_intensity_[i]) continue;
+        render_arc_segment(i);
+        changed = true;
+    }
+    return changed;
+}
+
+void SpeedometerMode::render_arc_segment(int32_t index)
+{
+    const uint8_t intensity = segment_intensity(index);
+    const lv_area_t area = segment_area(index);
+    const Color tint = instrument_prefill_segment_color(static_cast<uint8_t>(index));
+    const Color rim = instrument_prefill_segment_color(static_cast<uint8_t>(index), true);
+    restore_segment(index);
+    if(intensity != 0) {
+        for(int32_t y = area.y1; y <= area.y2; ++y) {
+            for(int32_t x = area.x1; x <= area.x2; ++x) {
+                if(!segment_contains(index, x, y, true)) continue;
+                const float dx = x + 0.5f - 180.0f;
+                const float dy = y + 0.5f - 180.0f;
+                const float radius = std::sqrt(dx * dx + dy * dy);
+                const float edge = std::min(radius - 159.0f, 170.0f - radius);
+                const uint8_t alpha = static_cast<uint8_t>(intensity *
+                    clamp_float(edge + 0.7f, 0.0f, 1.0f));
+                blend_pixel(&frame_[y * 360 + x], tint, alpha);
+                if(radius >= 169.0f) blend_pixel(&frame_[y * 360 + x], rim, intensity);
             }
         }
-        previous_segment_intensity_[i] = intensity;
-        add_dirty(area);
+        /* A restrained outer glow is part of the illuminated segment, not
+         * a runtime full-screen blur. */
+        for(int32_t y = area.y1; y <= area.y2; ++y) {
+            for(int32_t x = area.x1; x <= area.x2; ++x) {
+                if(segment_contains(index, x, y, true) || !segment_contains(index, x, y)) continue;
+                blend_pixel(&frame_[y * 360 + x], tint,
+                            static_cast<uint8_t>(intensity * 0.20f));
+            }
+        }
+    }
+    previous_segment_intensity_[index] = intensity;
+    add_dirty(area);
+}
+
+void SpeedometerMode::render_arc_segments_in_area(const lv_area_t & area)
+{
+    for(int32_t i = 0; i < kSegmentCount; ++i) {
+        if(areas_overlap(area, segment_area(i))) render_arc_segment(i);
     }
 }
 
@@ -515,8 +565,9 @@ void SpeedometerMode::render_needle()
     drawn_needle_value_ = needle_value_;
 }
 
-void SpeedometerMode::draw_peak(float value, uint8_t alpha)
+void SpeedometerMode::draw_peak(float value, uint8_t alpha, const lv_area_t & area)
 {
+    std::memset(drawn_peak_mask_, 0, sizeof(drawn_peak_mask_));
     if(alpha == 0) return;
     const float angle = kGaugeStart + clamp_float(value, 0.0f, kDecodeMaximum) *
                                       kGaugeSweep / kDecodeMaximum;
@@ -532,23 +583,47 @@ void SpeedometerMode::draw_peak(float value, uint8_t alpha)
         {cx + px * 3.2f, cy + py * 3.2f},
         {cx - dx * 4.0f, cy - dy * 4.0f},
         {cx - px * 3.2f, cy - py * 3.2f}};
-    fill_polygon(frame_, marker, 4, Color{255, 157, 60}, alpha);
+    const int32_t width = area.x2 - area.x1 + 1;
+    const int32_t height = area.y2 - area.y1 + 1;
+    if(width <= 0 || height <= 0 || width > kPeakMaskSize || height > kPeakMaskSize) return;
+    PolygonMask mask{drawn_peak_mask_, area.x1, area.y1, width, height};
+    fill_polygon(frame_, marker, 4, Color{255, 157, 60}, alpha, &mask);
 }
 
-void SpeedometerMode::render_peak()
+void SpeedometerMode::restore_peak()
+{
+    if(drawn_peak_alpha_ == 0 || frame_ == nullptr || background_ == nullptr) return;
+    const lv_area_t area = drawn_peak_area_;
+    const int32_t width = area.x2 - area.x1 + 1;
+    const int32_t height = area.y2 - area.y1 + 1;
+    if(width <= 0 || height <= 0 || width > kPeakMaskSize || height > kPeakMaskSize) return;
+    for(int32_t y = area.y1; y <= area.y2; ++y) {
+        for(int32_t x = area.x1; x <= area.x2; ++x) {
+            if(drawn_peak_mask_[(y - area.y1) * width + x - area.x1] != 0)
+                frame_[y * 360 + x] = background_[y * 360 + x];
+        }
+    }
+    add_dirty(area);
+    /* The marker's antialiased pixels can share a socket's glow bounds. Put
+     * those sockets back after restoring the marker, before drawing its new
+     * position. */
+    render_arc_segments_in_area(area);
+    drawn_peak_alpha_ = 0;
+    drawn_peak_value_ = -1.0f;
+    std::memset(drawn_peak_mask_, 0, sizeof(drawn_peak_mask_));
+}
+
+void SpeedometerMode::render_peak(bool force)
 {
     uint8_t alpha = 0;
     if(peak_hold_ticks_ > 0 && peak_value_ > 0.0f)
         alpha = static_cast<uint8_t>(peak_hold_ticks_ > 30 ? 180 : peak_hold_ticks_ * 6);
-    if(drawn_peak_alpha_ == alpha &&
+    if(!force && drawn_peak_alpha_ == alpha &&
        (alpha == 0 || std::fabs(drawn_peak_value_ - peak_value_) < 0.005f)) return;
-    if(drawn_peak_alpha_ != 0) {
-        restore_area(drawn_peak_area_);
-        add_dirty(drawn_peak_area_);
-    }
+    if(drawn_peak_alpha_ != 0) restore_peak();
     if(alpha != 0) {
-        draw_peak(peak_value_, alpha);
         drawn_peak_area_ = peak_area(peak_value_);
+        draw_peak(peak_value_, alpha, drawn_peak_area_);
         add_dirty(drawn_peak_area_);
     }
     drawn_peak_value_ = peak_value_;
@@ -595,8 +670,10 @@ void SpeedometerMode::render_numbers()
 
 void SpeedometerMode::render_dynamic()
 {
-    render_arc();
-    render_peak();
+    const bool arc_changed = render_arc();
+    /* Arc restoration can overlap the peak marker. Redraw the marker when an
+     * arc segment changed instead of leaving a hole in the indicator. */
+    render_peak(arc_changed);
     render_needle();
 }
 
@@ -606,6 +683,8 @@ void SpeedometerMode::tick()
     const MetricsSample sample = provider_.update(kTickSeconds);
     if(startup_active_) update_startup();
     else target_ = sample;
+    target_.decode_tok_s = finite_or_zero(target_.decode_tok_s);
+    target_.prefill_tok_s = finite_or_zero(target_.prefill_tok_s);
     update_needle(target_.decode_tok_s);
     update_prefill(target_.prefill_tok_s);
     if(!startup_active_) update_peak(target_.decode_tok_s);

@@ -470,14 +470,20 @@ void instrument_restore_hub(uint16_t * frame, const uint16_t * background)
     }
 }
 
+Color instrument_prefill_segment_color(uint8_t index, bool rim)
+{
+    const bool high = index >= 48;
+    if(rim) return high ? color(255, 190, 112) : color(157, 246, 250);
+    return high ? color(238, 143, 69) : color(70, 220, 232);
+}
+
 void instrument_draw_prefill_segment(uint16_t * frame, uint8_t index, uint8_t intensity)
 {
     if(frame == nullptr || intensity == 0) return;
     const InstrumentSegmentGeometry geometry = instrument_prefill_segment_geometry(index);
     if(!geometry.valid) return;
-    const bool high = index >= 48;
-    const Color tint = high ? color(238, 143, 69) : color(70, 220, 232);
-    const Color rim = high ? color(255, 190, 112) : color(157, 246, 250);
+    const Color tint = instrument_prefill_segment_color(index);
+    const Color rim = instrument_prefill_segment_color(index, true);
     Canvas canvas(frame);
     canvas.arc(kSegmentGlowCenterRadius,
                kInstrumentSegmentGlowOuterRadius - kInstrumentSegmentGlowInnerRadius,

@@ -32,6 +32,7 @@ private:
     static constexpr int32_t kStartupTicks = 72;
     static constexpr int32_t kNumericIntervalTicks = 5;
     static constexpr int32_t kPeakHoldTicks = 120;
+    static constexpr int32_t kPeakMaskSize = 20;
     static constexpr int32_t kBytesPerPixel = 2;
     static constexpr int32_t kFrameBytes = kWidth * kHeight * kBytesPerPixel;
     static constexpr float kDecodeMaximum = RADAR360_DECODE_MAX_TOK_S;
@@ -60,11 +61,13 @@ private:
     float drawn_peak_value_ = -1;
     uint8_t drawn_peak_alpha_ = 0;
     lv_area_t drawn_peak_area_{};
+    uint8_t drawn_peak_mask_[kPeakMaskSize * kPeakMaskSize]{};
     float drawn_needle_value_ = -1;
     lv_area_t drawn_needle_area_{};
     int32_t drawn_decode_tenths_ = -1;
     int32_t drawn_prefill_value_ = -1;
     uint8_t previous_segment_intensity_[kSegmentCount]{};
+    float segment_directions_[kSegmentCount][2][4]{};
 
     lv_area_t dirty_[kMaxDirtyRects]{};
     uint8_t dirty_count_ = 0;
@@ -79,14 +82,18 @@ private:
     void update_prefill(float target);
     void update_peak(float value);
     void render_dynamic();
-    void render_arc();
+    bool render_arc();
+    void render_arc_segment(int32_t index);
+    void render_arc_segments_in_area(const lv_area_t & area);
     void render_needle();
     void draw_numbers(int32_t decode_tenths, int32_t prefill_integer);
     void render_numbers();
-    void render_peak();
+    void render_peak(bool force = false);
     void draw_needle(float value);
-    void draw_peak(float value, uint8_t alpha);
+    void draw_peak(float value, uint8_t alpha, const lv_area_t & area);
+    void restore_peak();
     uint8_t segment_intensity(int32_t index) const;
+    bool segment_contains(int32_t index, int32_t x, int32_t y, bool core_only = false) const;
     lv_area_t segment_area(int32_t index) const;
     lv_area_t needle_area(float value) const;
     lv_area_t peak_area(float value) const;

@@ -16,33 +16,37 @@ void set_round_screen(lv_obj_t * screen)
     lv_obj_set_style_border_opa(screen, LV_OPA_TRANSP, LV_PART_MAIN);
 }
 
-void screen_loaded_callback(lv_event_t * event)
-{
-    set_round_screen(static_cast<lv_obj_t *>(lv_event_get_param(event)));
-}
-
 } /* namespace */
 
 bool Application::start(DisplayMode & first, DisplayMode & second, bool round_screen)
 {
+    if(mode_ != nullptr || first_ != nullptr || second_ != nullptr ||
+       screen_ != nullptr || display_ != nullptr) destroy();
+
     first_ = &first;
     second_ = &second;
     mode_ = first_;
     screen_ = lv_screen_active();
-    if(screen_ == nullptr) return false;
-
-    lv_display_t * display = lv_obj_get_display(screen_);
-    if(display != nullptr && !display_callback_registered_) {
-        lv_display_add_event_cb(display, display_deleted_callback, LV_EVENT_DELETE, this);
-        display_callback_registered_ = true;
+    if(screen_ == nullptr) {
+        destroy();
+        return false;
     }
-    if(round_screen) {
-        set_round_screen(screen_);
-        if(!screen_callback_registered_ && display != nullptr) {
-            lv_display_add_event_cb(display, screen_loaded_callback, LV_EVENT_SCREEN_LOADED, nullptr);
-            screen_callback_registered_ = true;
+
+    display_ = lv_obj_get_display(screen_);
+    if(display_ != nullptr) {
+        display_callback_registered_ =
+            lv_display_add_event_cb(display_, display_deleted_callback, LV_EVENT_DELETE, this) != nullptr;
+        if(round_screen) {
+            set_round_screen(screen_);
+            screen_callback_registered_ =
+                lv_display_add_event_cb(display_, screen_loaded_callback, LV_EVENT_SCREEN_LOADED, this) != nullptr;
         }
     }
+    else if(round_screen) {
+        set_round_screen(screen_);
+    }
+    screen_deleted_callback_registered_ =
+        lv_obj_add_event_cb(screen_, screen_deleted_callback, LV_EVENT_DELETE, this) != nullptr;
 
     /* Use the same deliberate long-press threshold for pointer and keypad
      * input. LVGL suppresses the short click after a handled long press. */
@@ -51,10 +55,12 @@ bool Application::start(DisplayMode & first, DisplayMode & second, bool round_sc
         lv_indev_set_long_press_time(indev, kLongPressMs);
     }
 
-    if(!mode_->create(screen_)) return false;
+    if(!mode_->create(screen_)) {
+        destroy();
+        return false;
+    }
     if(!create_hit_area()) {
-        mode_->destroy();
-        mode_ = nullptr;
+        destroy();
         return false;
     }
     return true;
@@ -98,24 +104,62 @@ void Application::hit_callback(lv_event_t * event)
     else if(code == LV_EVENT_SHORT_CLICKED) self->press();
 }
 
+void Application::screen_loaded_callback(lv_event_t * event)
+{
+    set_round_screen(static_cast<lv_obj_t *>(lv_event_get_param(event)));
+}
+
+void Application::screen_deleted_callback(lv_event_t * event)
+{
+    auto * self = static_cast<Application *>(lv_event_get_user_data(event));
+    if(self != nullptr && self->screen_ == lv_event_get_target_obj(event))
+        self->destroy_impl(true, false);
+}
+
 void Application::display_deleted_callback(lv_event_t * event)
 {
     auto * self = static_cast<Application *>(lv_event_get_user_data(event));
-    if(self != nullptr) self->destroy();
+    if(self != nullptr) self->destroy_impl(false, true);
 }
 
 void Application::destroy()
 {
+    destroy_impl(true, true);
+}
+
+void Application::destroy_impl(bool unregister_display_callbacks, bool unregister_screen_callback)
+{
+    if(destroying_) return;
+    destroying_ = true;
+
+    if(unregister_display_callbacks && display_ != nullptr) {
+        if(display_callback_registered_)
+            lv_display_remove_event_cb_with_user_data(display_, display_deleted_callback, this);
+        if(screen_callback_registered_)
+            lv_display_remove_event_cb_with_user_data(display_, screen_loaded_callback, this);
+    }
+    if(unregister_screen_callback && screen_ != nullptr && screen_deleted_callback_registered_)
+        lv_obj_remove_event_cb_with_user_data(screen_, screen_deleted_callback, this);
+
     DisplayMode * current = mode_;
     if(current != nullptr) current->destroy();
     if(first_ != nullptr && first_ != current) first_->destroy();
     if(second_ != nullptr && second_ != current && second_ != first_) second_->destroy();
 
+    if(hit_area_ != nullptr) {
+        lv_obj_delete(hit_area_);
+        hit_area_ = nullptr;
+    }
+
     mode_ = nullptr;
     first_ = nullptr;
     second_ = nullptr;
+    display_ = nullptr;
     screen_ = nullptr;
-    hit_area_ = nullptr;
+    screen_callback_registered_ = false;
+    display_callback_registered_ = false;
+    screen_deleted_callback_registered_ = false;
+    destroying_ = false;
 }
 
 bool Application::switch_view()

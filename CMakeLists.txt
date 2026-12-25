@@ -228,6 +228,40 @@ add_custom_target(check_simulated_metrics
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 
+add_executable(speedometer_tests EXCLUDE_FROM_ALL
+  tests/speedometer_test.cpp
+  src/speedometer.cpp
+  src/instrument_scene.cpp
+  src/simulated_metrics.cpp
+  src/platform.cpp
+  src/scene.cpp)
+target_include_directories(speedometer_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(speedometer_tests PRIVATE lvgl)
+if(NOT WIN32)
+  target_link_libraries(speedometer_tests PRIVATE m pthread)
+endif()
+
+add_custom_target(check_speedometer
+  COMMAND $<TARGET_FILE:speedometer_tests>
+  DEPENDS speedometer_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+add_executable(application_tests EXCLUDE_FROM_ALL
+  tests/application_test.cpp
+  src/app.cpp)
+target_include_directories(application_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(application_tests PRIVATE lvgl)
+if(NOT WIN32)
+  target_link_libraries(application_tests PRIVATE m pthread)
+endif()
+
+add_custom_target(check_application
+  COMMAND $<TARGET_FILE:application_tests>
+  DEPENDS application_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
 # Run from the project root so the "A:ui" asset path resolves to ui/.
 add_custom_target(run
   COMMAND $<TARGET_FILE:${PROJECT_NAME}>
