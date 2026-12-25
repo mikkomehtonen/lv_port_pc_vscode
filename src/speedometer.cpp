@@ -269,6 +269,8 @@ bool SpeedometerMode::create(lv_obj_t * parent)
 
     needle_value_ = 0.0f;
     needle_velocity_ = 0.0f;
+    decode_reading_value_ = 0.0f;
+    decode_reading_velocity_ = 0.0f;
     prefill_value_ = 0.0f;
     illumination_ = 0.0f;
     tick_count_ = 0;
@@ -394,9 +396,30 @@ void SpeedometerMode::update_needle(float target)
     }
 }
 
+void SpeedometerMode::update_decode_reading(float target)
+{
+    /* The digital decode digits track the same spring as the needle, but they
+     * are not limited to the gauge scale: a reading above the scale maximum
+     * must keep counting. Saturating the target at the display capacity also
+     * bounds the spring state, so the animation arithmetic cannot overflow
+     * for extreme samples. */
+    target = clamp_float(target, 0.0f, kDecodeDisplayMaximum);
+    const float acceleration = (target - decode_reading_value_) * 88.0f -
+                               decode_reading_velocity_ * 15.0f;
+    decode_reading_velocity_ += acceleration * kTickSeconds;
+    decode_reading_value_ += decode_reading_velocity_ * kTickSeconds;
+    if(decode_reading_value_ < 0.0f) {
+        decode_reading_value_ = 0.0f;
+        decode_reading_velocity_ = std::max(0.0f, decode_reading_velocity_);
+    }
+}
+
 void SpeedometerMode::update_prefill(float target)
 {
-    target = clamp_float(target, 0.0f, kPrefillMaximum);
+    /* Only the lower bound is enforced. The arc segments saturate at full
+     * illumination on their own, and the digital digits must still show
+     * readings above the gauge maximum. */
+    target = target > 0.0f ? target : 0.0f;
     const float response = target > prefill_value_ ? 0.32f : 0.20f;
     prefill_value_ += (target - prefill_value_) * response;
     if(std::fabs(target - prefill_value_) < 0.5f) prefill_value_ = target;
@@ -418,7 +441,11 @@ void SpeedometerMode::update_peak(float value)
 
 uint8_t SpeedometerMode::segment_intensity(int32_t index) const
 {
-    const float position = prefill_value_ * 60.0f / kPrefillMaximum;
+    /* The animated value is no longer limited to the gauge scale. Keep the
+     * graphical mapping saturated: every socket is fully lit once the
+     * reading reaches the scale maximum. */
+    float position = prefill_value_ * 60.0f / kPrefillMaximum;
+    if(!std::isfinite(position)) position = static_cast<float>(kSegmentCount);
     float fraction = position - index;
     fraction = clamp_float(fraction, 0.0f, 1.0f);
     const float brightness = 0.72f + 0.28f * illumination_;
@@ -757,23 +784,27 @@ void SpeedometerMode::render_peak(bool force)
 
 void SpeedometerMode::draw_decode_value(int32_t decode_tenths)
 {
-    draw_instrument_decode_value(frame_, background_, static_cast<uint16_t>(
-        std::clamp<int32_t>(decode_tenths, 0,
-                            static_cast<int32_t>(kDecodeMaximum * 10.0f))));
+    draw_instrument_decode_value(frame_, background_, static_cast<uint32_t>(
+        std::clamp<int32_t>(decode_tenths, 0, kDecodeDisplayMaximumTenths)));
     drawn_decode_tenths_ = decode_tenths;
 }
 
 void SpeedometerMode::draw_prefill_value(int32_t prefill_integer)
 {
-    draw_instrument_prefill_value(frame_, background_, static_cast<uint16_t>(
-        std::clamp<int32_t>(prefill_integer, 0, static_cast<int32_t>(kPrefillMaximum))));
+    draw_instrument_prefill_value(frame_, background_, static_cast<uint32_t>(
+        std::clamp<int32_t>(prefill_integer, 0, kPrefillDisplayMaximum)));
     drawn_prefill_value_ = prefill_integer;
 }
 
 void SpeedometerMode::render_numbers()
 {
-    const int32_t decode_tenths = static_cast<int32_t>(needle_value_ * 10.0f + 0.5f);
-    const int32_t prefill_integer = static_cast<int32_t>(prefill_value_ + 0.5f);
+    /* The digits show the measured readings, not the gauge-limited needle
+     * position. Float clamping keeps the conversion in range even for
+     * extreme samples; the wells fit at most the capacity digits. */
+    const int32_t decode_tenths = static_cast<int32_t>(
+        clamp_float(decode_reading_value_, 0.0f, kDecodeDisplayMaximum) * 10.0f + 0.5f);
+    const int32_t prefill_integer = static_cast<int32_t>(
+        clamp_float(prefill_value_, 0.0f, static_cast<float>(kPrefillDisplayMaximum)) + 0.5f);
     const bool decode_changed = decode_tenths != drawn_decode_tenths_;
     const bool prefill_changed = prefill_integer != drawn_prefill_value_;
     if(!decode_changed && !prefill_changed) return;
@@ -827,6 +858,7 @@ void SpeedometerMode::advance()
     target_.decode_tok_s = finite_or_zero(target_.decode_tok_s);
     target_.prefill_tok_s = finite_or_zero(target_.prefill_tok_s);
     update_needle(target_.decode_tok_s);
+    update_decode_reading(target_.decode_tok_s);
     update_prefill(target_.prefill_tok_s);
     if(!startup_active_) update_peak(target_.decode_tok_s);
     ++tick_count_;

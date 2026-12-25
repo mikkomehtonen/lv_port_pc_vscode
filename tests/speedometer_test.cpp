@@ -228,6 +228,7 @@ void test_numeric_update_leaves_unchanged_well_untouched()
     mode.drawn_decode_tenths_ = 0;
     mode.drawn_prefill_value_ = 0;
     mode.needle_value_ = 100.0f;
+    mode.decode_reading_value_ = 100.0f;
     mode.prefill_value_ = 0.0f;
 
     constexpr int32_t sentinel_x = 130;
@@ -251,6 +252,82 @@ void test_numeric_update_leaves_unchanged_well_untouched()
     }
     expect(decode_dirty && !prefill_dirty, "numeric invalidation was not selective");
     mode.image_ = nullptr;
+}
+
+void test_digital_readings_exceed_scale_maximums()
+{
+    TestProvider provider;
+    /* Both rates exceed their gauge scale maximums (500 / 20000 tok/s). */
+    provider.sample = {750.0f, 45000.0f};
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    mode.startup_active_ = false;
+
+    for(int i = 0; i < 240; ++i) mode.advance();
+
+    /* Graphical indicators stay clamped to the gauge scale. */
+    expect(mode.needle_value_ <= mode.kDecodeMaximum + 0.001f,
+           "needle animation exceeded the gauge scale");
+    expect(mode.segment_intensity(0) == mode.segment_intensity(30) &&
+           mode.segment_intensity(30) == mode.segment_intensity(59) &&
+           mode.segment_intensity(0) > 200,
+           "prefill arc did not saturate above the gauge scale");
+
+    /* Digital displays retain the measured throughput. */
+    mode.render_numbers();
+    expect(mode.drawn_decode_tenths_ == 7500,
+           "decode digits were clamped to the gauge scale");
+    expect(mode.drawn_prefill_value_ == 45000,
+           "prefill digits were clamped to the gauge scale");
+
+    /* The stored peak retains the measured rate, while its marker is drawn
+     * at the clamped gauge position. */
+    expect(mode.peak_value_ == 750.0f, "stored peak did not retain the measured rate");
+    mode.peak_hold_ticks_ = mode.kPeakHoldTicks;
+    mode.render_peak();
+    const lv_area_t clamped = mode.peak_area(mode.kDecodeMaximum);
+    expect(mode.drawn_peak_value_ == 750.0f &&
+           mode.drawn_peak_area_.x1 == clamped.x1 && mode.drawn_peak_area_.y1 == clamped.y1 &&
+           mode.drawn_peak_area_.x2 == clamped.x2 && mode.drawn_peak_area_.y2 == clamped.y2,
+           "peak marker was not drawn at the clamped gauge position");
+
+    /* In-range readings keep displaying and animating exactly as before. */
+    provider.sample = {250.0f, 12000.0f};
+    for(int i = 0; i < 240; ++i) mode.advance();
+    mode.render_numbers();
+    expect(mode.drawn_decode_tenths_ == 2500 && mode.drawn_prefill_value_ == 12000,
+           "in-range digital readings changed");
+    expect(std::fabs(mode.needle_value_ - 250.0f) < 0.5f,
+           "in-range needle animation changed");
+}
+
+void test_numeric_capacity_saturates_and_fits_wells()
+{
+    /* The widest displayable strings fit inside the fixed wells. */
+    expect(winter::instrument_text_width("9999.9", winter::kInstrumentDecodeNumericScale) <=
+               winter::kInstrumentDecodeWell.width,
+           "decode capacity digits do not fit the decode well");
+    expect(winter::instrument_text_width("999999", winter::kInstrumentPrefillNumericScale) <=
+               winter::kInstrumentPrefillWell.width,
+           "prefill capacity digits do not fit the prefill well");
+
+    TestProvider provider;
+    /* Far beyond both display capacities. */
+    provider.sample = {1000000.0f, 1000000000.0f};
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    mode.startup_active_ = false;
+
+    for(int i = 0; i < 240; ++i) mode.advance();
+    mode.render_numbers();
+
+    /* Readings saturate at the well capacity instead of wrapping in the
+     * former uint16 API or clamping to the gauge scale. Both capacities
+     * exceed 65535, which also guards against truncation. */
+    expect(mode.drawn_decode_tenths_ == 99999,
+           "decode digits did not saturate at the display capacity");
+    expect(mode.drawn_prefill_value_ == 999999,
+           "prefill digits did not saturate at the display capacity");
 }
 
 void expect_display_matches(lv_display_t * display, SpeedometerMode & mode, int frame)
@@ -304,6 +381,8 @@ int main()
         test_non_finite_samples_are_clamped_to_zero();
         test_timer_accumulates_elapsed_time_with_bounded_catch_up();
         test_numeric_update_leaves_unchanged_well_untouched();
+        test_digital_readings_exceed_scale_maximums();
+        test_numeric_capacity_saturates_and_fits_wells();
         test_display_invalidation_preserves_every_frame();
         std::cout << "speedometer tests passed\n";
         return 0;

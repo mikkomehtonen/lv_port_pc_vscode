@@ -532,11 +532,13 @@ void draw_instrument_text(uint16_t * frame, const uint16_t * background,
 
 void draw_instrument_decode_value(uint16_t * frame,
                                   const uint16_t * background,
-                                  uint16_t value_tenths)
+                                  uint32_t value_tenths)
 {
     if(frame == nullptr || background == nullptr) return;
-    const uint32_t maximum = static_cast<uint32_t>(kInstrumentDecodeMaxTokS) * 10u;
-    const uint32_t value = std::min<uint32_t>(value_tenths, maximum);
+    /* Out-of-scale readings are valid measurements; only the well capacity
+     * limits the digits. */
+    const uint32_t value = std::min<uint32_t>(value_tenths,
+                                              kInstrumentDecodeMaxDisplayTenths);
     const uint32_t whole = value / 10;
     const uint32_t fraction = value % 10;
     char text[16];
@@ -553,11 +555,11 @@ void draw_instrument_decode_value(uint16_t * frame,
 
 void draw_instrument_prefill_value(uint16_t * frame,
                                    const uint16_t * background,
-                                   uint16_t integer_value)
+                                   uint32_t integer_value)
 {
     if(frame == nullptr || background == nullptr) return;
-    const uint32_t value = std::min<uint32_t>(
-        integer_value, static_cast<uint32_t>(kInstrumentPrefillMaxTokS));
+    const uint32_t value = std::min<uint32_t>(integer_value,
+                                              kInstrumentPrefillMaxDisplayValue);
     char text[16];
     format_unsigned(value, text, sizeof(text));
     draw_numeric(frame, background, text, kInstrumentPrefillWell,

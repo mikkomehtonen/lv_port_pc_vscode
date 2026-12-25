@@ -55,6 +55,18 @@ constexpr int kInstrumentPrefillNumericY = 274;
 constexpr uint8_t kInstrumentDecodeNumericScale = 4;
 constexpr uint8_t kInstrumentPrefillNumericScale = 3;
 
+/* Digital readings are not limited to the instrument scale: an out-of-scale
+ * measurement is a valid reading. Only the fixed wells limit the digits, and
+ * at the baked numeric scales six glyphs are the widest string that fits
+ * ("9999.9" for decode at scale 4, "999999" for prefill at scale 3). Values
+ * above these capacities saturate at the largest displayable reading. */
+constexpr uint32_t kInstrumentDecodeMaxDisplayTenths = 99999u;
+constexpr uint32_t kInstrumentPrefillMaxDisplayValue = 999999u;
+static_assert((6 * 6 - 1) * kInstrumentDecodeNumericScale <= kInstrumentDecodeWell.width,
+              "decode capacity digits must fit the decode well");
+static_assert((6 * 6 - 1) * kInstrumentPrefillNumericScale <= kInstrumentPrefillWell.width,
+              "prefill capacity digits must fit the prefill well");
+
 /* Geometry for one of the 60 unlit outer prefill sockets. start_degrees and
  * end_degrees include the baked inter-segment gap. inner_radius/outer_radius
  * are the core radii; glow_inner_radius/glow_outer_radius describe the halo.
@@ -122,23 +134,27 @@ void draw_instrument_text(uint16_t * frame, const uint16_t * background,
 int instrument_text_width(const char * text, uint8_t scale);
 
 /* Fixed-point decode value in tenths of tok/s. The default is 0 -> 0.0,
- * 1234 -> 123.4, 5000 -> 500.0; values above the configured decode maximum are
- * clamped. The exact decode well is restored before drawing, so shorter values
- * leave no stale glyphs. Digits are centred at x=180, start at y=216, and use
- * 5x7 glyphs at scale 4 (maximum default 500.0 width 116). The scale-2 tok/s
- * unit is centred at y=248, outside the restored well. */
+ * 1234 -> 123.4, 5000 -> 500.0. Values above the configured decode maximum
+ * are drawn as measured readings; only kInstrumentDecodeMaxDisplayTenths
+ * ("9999.9") limits the digits so they fit the well. The exact decode well is
+ * restored before drawing, so shorter values leave no stale glyphs. Digits are
+ * centred at x=180, start at y=216, and use 5x7 glyphs at scale 4 (maximum
+ * default 500.0 width 116). The scale-2 tok/s unit is centred at y=248,
+ * outside the restored well. */
 void draw_instrument_decode_value(uint16_t * frame,
                                   const uint16_t * background,
-                                  uint16_t value_tenths);
+                                  uint32_t value_tenths);
 
-/* Integer prefill value in tok/s. The default range is 0..20000 (larger values
- * are clamped); RADAR360_PREFILL_MAX_TOK_S changes the maximum. The exact
- * prefill well is restored before drawing. Digits are centred at x=180, start
- * at y=274, and use 5x7 glyphs at scale 3 (maximum default 20000 width 87).
- * The prefill label is at y=264 and its scale-2 tok/s unit is at y=300. */
+/* Integer prefill value in tok/s. RADAR360_PREFILL_MAX_TOK_S changes the
+ * gauge maximum, but readings above it are drawn as measured values; only
+ * kInstrumentPrefillMaxDisplayValue ("999999") limits the digits so they fit
+ * the well. The exact prefill well is restored before drawing. Digits are
+ * centred at x=180, start at y=274, and use 5x7 glyphs at scale 3 (maximum
+ * default 20000 width 87). The prefill label is at y=264 and its scale-2
+ * tok/s unit is at y=300. */
 void draw_instrument_prefill_value(uint16_t * frame,
                                    const uint16_t * background,
-                                   uint16_t integer_value);
+                                   uint32_t integer_value);
 
 } /* namespace winter */
 

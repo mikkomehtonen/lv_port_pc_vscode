@@ -52,6 +52,15 @@ private:
     static constexpr int32_t kFrameBytes = kWidth * kHeight * kBytesPerPixel;
     static constexpr float kDecodeMaximum = RADAR360_DECODE_MAX_TOK_S;
     static constexpr float kPrefillMaximum = RADAR360_PREFILL_MAX_TOK_S;
+    /* Digital readings are not limited to the gauge scales; only the fixed
+     * display wells limit them. These mirror the instrument scene capacities
+     * so the animated values can saturate before integer conversion. */
+    static constexpr float kDecodeDisplayMaximum =
+        static_cast<float>(kInstrumentDecodeMaxDisplayTenths) / 10.0f;
+    static constexpr int32_t kDecodeDisplayMaximumTenths =
+        static_cast<int32_t>(kInstrumentDecodeMaxDisplayTenths);
+    static constexpr int32_t kPrefillDisplayMaximum =
+        static_cast<int32_t>(kInstrumentPrefillMaxDisplayValue);
 
     lv_obj_t * parent_ = nullptr;
     lv_obj_t * image_ = nullptr;
@@ -64,6 +73,10 @@ private:
     MetricsSample target_{};
     float needle_value_ = 0;
     float needle_velocity_ = 0;
+    /* Unclamped twin of the needle spring that feeds the digital decode
+     * digits, so out-of-scale readings keep counting past the gauge end. */
+    float decode_reading_value_ = 0;
+    float decode_reading_velocity_ = 0;
     float prefill_value_ = 0;
     float illumination_ = 0;
     int32_t tick_count_ = 0;
@@ -99,6 +112,7 @@ private:
     void initialize_sine();
     void update_startup();
     void update_needle(float target);
+    void update_decode_reading(float target);
     void update_prefill(float target);
     void update_peak(float value);
     void advance();
