@@ -259,20 +259,31 @@ void SnowGlobeMode::initialize_flakes()
 
 void SnowGlobeMode::respawn(Flake & flake, bool scattered)
 {
-    const int32_t y = scattered ? kSnowTop + random() % (kSnowBottom - kSnowTop - 10) :
-                                  kSnowTop + random() % 25;
-    flake.y = y * kFixedOne + kFixedOne / 2;
-    bool positioned = false;
-    for(int attempt = 0; attempt < 24 && !positioned; ++attempt) {
-        const int32_t x = 4 + random() % 352;
-        const int32_t dx = x - kSceneCenterX;
-        const int32_t dy = y - kSceneCenterY;
-        if(dx * dx + dy * dy <= (kSnowRadius - kSnowEdgeMargin) * (kSnowRadius - kSnowEdgeMargin)) {
-            flake.x = x * kFixedOne + kFixedOne / 2;
-            positioned = true;
-        }
+    /* Sample x uniformly over the usable upper-arc width. The extra inset
+     * keeps both the particle center and its sprite away from the clip edge,
+     * and avoids spawning at the equator where the upper arc meets the side. */
+    const int32_t radius = kSnowRadius - kSnowEdgeMargin;
+    const int32_t spawn_radius = radius - kSnowEdgeMargin;
+    const int32_t min_x = kSceneCenterX - spawn_radius;
+    const int32_t max_x = kSceneCenterX + spawn_radius;
+    const int32_t x = min_x + random() % (max_x - min_x + 1);
+    const int32_t dx = x - kSceneCenterX;
+    const int32_t half_chord = integer_sqrt(radius * radius - dx * dx);
+    const int32_t upper_y = kSceneCenterY - half_chord;
+
+    /* Moving down from the upper boundary puts the whole sprite just inside
+     * the circle. Floor-based integer_sqrt also rounds the boundary inward. */
+    int32_t y = upper_y + flake.size;
+    if(scattered) {
+        /* Storm handoff still scatters flakes through the globe, but uses the
+         * same geometric chord instead of rejection sampling. */
+        const int32_t first_y = upper_y + flake.size;
+        const int32_t last_y = kSceneCenterY + half_chord - flake.size;
+        y = first_y + random() % (last_y - first_y + 1);
     }
-    if(!positioned) flake.x = kSceneCenterX * kFixedOne;
+
+    flake.x = x * kFixedOne + kFixedOne / 2;
+    flake.y = y * kFixedOne + kFixedOne / 2;
     flake.vx = 0;
     flake.vy = flake.fall_speed;
     flake.phase = random() & 255;
