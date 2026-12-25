@@ -4,6 +4,10 @@
 
 #include "hal.h"
 
+#if LV_USE_SDL
+#include <SDL2/SDL.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -102,6 +106,58 @@ lv_display_t * hal_init(int32_t hor_res, int32_t ver_res)
 
 #elif LV_USE_SDL
 
+/* LVGL's stock SDL keyboard driver turns each key-down into an immediate
+ * press/release pair. Track held keys and preserve taps which begin and end
+ * between two LVGL reads. */
+static bool simulator_enter_down = false;
+static bool simulator_press_pending = false;
+static bool simulator_release_pending = false;
+
+static bool simulator_is_enter_key(SDL_Keycode key)
+{
+    return key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE;
+}
+
+static int simulator_key_event_watch(void * userdata, SDL_Event * event)
+{
+    (void)userdata;
+    if(event->type == SDL_KEYDOWN && !event->key.repeat &&
+       simulator_is_enter_key(event->key.keysym.sym)) {
+        simulator_enter_down = true;
+        simulator_press_pending = true;
+        simulator_release_pending = false;
+    }
+    else if(event->type == SDL_KEYUP && simulator_is_enter_key(event->key.keysym.sym)) {
+        simulator_enter_down = false;
+        simulator_release_pending = true;
+    }
+    return 0;
+}
+
+static void simulator_keyboard_read(lv_indev_t * indev, lv_indev_data_t * data)
+{
+    (void)indev;
+    data->key = LV_KEY_ENTER;
+    if(simulator_enter_down) {
+        data->state = LV_INDEV_STATE_PRESSED;
+        simulator_press_pending = false;
+        simulator_release_pending = false;
+    }
+    else if(simulator_press_pending) {
+        /* A tap has already sent its key-up event. Emit the press now and the
+         * matching release on the next read. */
+        data->state = LV_INDEV_STATE_PRESSED;
+        simulator_press_pending = false;
+    }
+    else if(simulator_release_pending) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        simulator_release_pending = false;
+    }
+    else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
 lv_display_t * hal_init(int32_t hor_res, int32_t ver_res)
 {
     lv_display_t * disp = lv_sdl_window_create(hor_res, ver_res);
@@ -115,11 +171,19 @@ lv_display_t * hal_init(int32_t hor_res, int32_t ver_res)
     lv_group_set_default(group);
 
     lv_sdl_mouse_create();
+    SDL_AddEventWatch(simulator_key_event_watch, NULL);
 
     lv_indev_t * mousewheel = lv_sdl_mousewheel_create();
     lv_indev_set_group(mousewheel, group);
 
-    lv_indev_t * keyboard = lv_sdl_keyboard_create();
+    lv_indev_t * keyboard = lv_indev_create();
+    if(keyboard == NULL) {
+        lv_display_delete(disp);
+        return NULL;
+    }
+    lv_indev_set_type(keyboard, LV_INDEV_TYPE_KEYPAD);
+    lv_indev_set_read_cb(keyboard, simulator_keyboard_read);
+    lv_indev_set_display(keyboard, disp);
     lv_indev_set_group(keyboard, group);
 
     return disp;

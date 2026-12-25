@@ -10,7 +10,7 @@ embedded GUIs without any hardware.
 - `configs/` – the configurations the LVGL Editor turns into `lv_conf.h`
 - `Kconfig` – LVGL's Kconfig plus the UI resolution, read by the LVGL Editor
 - `ui/` – export your UI from the LVGL Editor here
-- `src/` – C++ application, display/input setup, and snow globe mode
+- `src/` – C++ application, display/input setup, snow globe, and throughput instrument views
 - `.vscode/` – build, run and debug configuration
 
 ## Get the project
@@ -118,7 +118,7 @@ To run on Windows without SDL2, change these three lines in `lv_conf.h`:
 `LV_USE_WINDOWS` is inside an `#if LV_USE_OS == LV_OS_WINDOWS` block, so it
 only takes effect together with `LV_USE_OS`.
 
-## Snow globe mode
+## Application views
 
 The default application starts a procedural Christmas snow globe with a cozy
 cabin, snowy pines, a night sky, and 64 independently moving snowflakes. The
@@ -135,10 +135,28 @@ the desktop heap in the simulator. The simulator forwards mouse, **Space**, and
 **Enter** input to the same display-mode action. ESPHome firmware maps the GPIO38
 short press to that action through its native LVGL keypad input.
 
+A **700 ms long press** (hold **Enter**, **Space**, the mouse button, or GPIO38)
+switches between the snow globe and the LLM inference speedometer. A short press
+in the snow globe still starts or extends its storm. Short presses in the
+speedometer are reserved for future use. Switching views destroys the inactive
+view's timer, image, and framebuffers before creating the other view.
+
+The speedometer shows decode throughput on a damped analog needle (0–500 tok/s,
+one decimal) and prefill throughput on a segmented cyan outer arc (0–20,000
+tok/s, integer). It includes a startup self-test, peak-hold marker, and a
+continuous simulated coding-agent workload. The ranges are compile-time
+constants (override `RADAR360_DECODE_MAX_TOK_S` and
+`RADAR360_PREFILL_MAX_TOK_S` at build time); automatic scaling
+and real inference/network providers are intentionally not implemented yet.
+The provider is separate from rendering so a real metrics source can be added
+later. For deterministic simulator screenshots, set
+`RADAR360_METRICS_SCENARIO` to `idle`, `decode`, `prefill`, `both`, or `maximum`.
+
 The ESPHome configuration is in [`firmware/radar-360.yaml`](firmware/radar-360.yaml).
 ESPHome owns LVGL initialization, the MIPI SPI display, input, and the main loop;
-the shared C++ application and snow-globe scene are included through
-`esphome.includes`.
+the shared C++ application, snow-globe, speedometer, and simulated provider are
+included through `esphome.includes`. Range overrides live in
+[`src/radar360_config.h`](src/radar360_config.h).
 
 ### Embedded ESP32 background
 
@@ -160,6 +178,18 @@ cmake --build build --target check_background
 The host generator compiles the existing `src/scene.cpp`; it does not duplicate
 the artwork. `check_background` compares the checked-in file with a fresh render
 and validates the RGB565 low-byte-first packing using known colors.
+
+The speedometer has an equivalent generated asset, `src/instrument_background.cpp`.
+After changing its artwork, regenerate and verify it with:
+
+```bash
+cmake --build build --target generate_instrument_background
+cmake --build build --target check_instrument_background
+```
+
+Run the deterministic provider checks with `cmake --build build --target check_simulated_metrics`.
+The ESP32 copies the checked-in instrument asset into PSRAM just as it does for
+the snow globe; the static scene renderer is not called in firmware builds.
 
 ## Using your LVGL Editor UI
 

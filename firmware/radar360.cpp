@@ -4,13 +4,16 @@
 
 #include "app.h"
 #include "snow_globe.h"
+#include "speedometer.h"
 
 namespace {
 
 constexpr char kTag[] = "radar360";
 
 winter::Application application;
+winter::SimulatedMetricsProvider metrics;
 winter::SnowGlobeMode snow_globe;
+winter::SpeedometerMode speedometer(metrics);
 bool started = false;
 
 } /* namespace */
@@ -21,10 +24,10 @@ void radar360_initialize(void)
 
     /* ESPHome's LVGL on_boot trigger runs after its display and LVGL setup.
      * Do not initialize LVGL or create another display here. */
-    if(!application.start(snow_globe)) {
-        ESP_LOGE(kTag, "Could not allocate or create the snow globe scene");
+    if(!application.start(snow_globe, speedometer)) {
+        ESP_LOGE(kTag, "Could not allocate or create the application views");
         return;
     }
     started = true;
-    ESP_LOGI(kTag, "Snow globe started");
+    ESP_LOGI(kTag, "Snow globe started; hold the button for the speedometer");
 }

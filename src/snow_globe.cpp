@@ -54,21 +54,48 @@ int32_t area_size(const lv_area_t & area)
 
 SnowGlobeMode::~SnowGlobeMode()
 {
-    if(timer_ != nullptr) lv_timer_delete(timer_);
-    if(hit_area_ != nullptr) lv_obj_delete(hit_area_);
-    if(image_ != nullptr) lv_obj_delete(image_);
+    destroy();
+}
+
+void SnowGlobeMode::destroy()
+{
+    if(timer_ != nullptr) {
+        lv_timer_delete(timer_);
+        timer_ = nullptr;
+    }
+    if(image_ != nullptr) {
+        lv_obj_delete(image_);
+        image_ = nullptr;
+    }
     platform_free(background_);
     platform_free(frame_);
+    background_ = nullptr;
+    frame_ = nullptr;
+    created_ = false;
 }
 
 bool SnowGlobeMode::create(lv_obj_t * parent)
 {
     if(created_) return true;
     parent_ = parent;
-    if(!initialize_scene()) return false;
+    /* A recreated globe starts from the same calm deterministic scene. The
+     * inactive view's particles and framebuffers have already been destroyed. */
+    tick_count_ = 0;
+    random_state_ = 0x6d2b79f5u;
+    storm_age_ = 0;
+    storm_remaining_ = 0;
+    storm_was_active_ = false;
+    dirty_count_ = 0;
+    if(!initialize_scene()) {
+        destroy();
+        return false;
+    }
 
     image_ = lv_image_create(parent_);
-    if(image_ == nullptr) return false;
+    if(image_ == nullptr) {
+        destroy();
+        return false;
+    }
     lv_obj_set_pos(image_, 0, 0);
     lv_obj_set_size(image_, kWidth, kHeight);
     lv_obj_set_clickable(image_, false);
@@ -85,33 +112,11 @@ bool SnowGlobeMode::create(lv_obj_t * parent)
     image_descriptor_.reserved_2 = nullptr;
     lv_image_set_src(image_, &image_descriptor_);
 
-    /* This object is intentionally invisible. It gives a short mouse press,
-     * keyboard button, or board button the same storm trigger without UI chrome. */
-    hit_area_ = lv_obj_create(parent_);
-    if(hit_area_ == nullptr) return false;
-    lv_obj_remove_style_all(hit_area_);
-    lv_obj_set_pos(hit_area_, 0, 0);
-    lv_obj_set_size(hit_area_, kWidth, kHeight);
-    lv_obj_set_style_bg_opa(hit_area_, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_opa(hit_area_, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_shadow_opa(hit_area_, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_outline_opa(hit_area_, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_clickable(hit_area_, true);
-    lv_obj_set_scrollable(hit_area_, false);
-    lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_SHORT_CLICKED, this);
-    lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_KEY, this);
-
-    /* HAL creates the input group. Focusing the invisible object lets a
-     * physical keypad/button (or the simulator's Enter/Space keys) use the
-     * same path without putting a visible button in the illustration. */
-    lv_group_t * group = lv_group_get_default();
-    if(group != nullptr) {
-        lv_group_add_obj(group, hit_area_);
-        lv_group_focus_obj(hit_area_);
-    }
-
     timer_ = lv_timer_create(timer_callback, 1000 / 30, this);
-    if(timer_ == nullptr) return false;
+    if(timer_ == nullptr) {
+        destroy();
+        return false;
+    }
     created_ = true;
     lv_timer_ready(timer_);
     return true;
@@ -641,25 +646,5 @@ void SnowGlobeMode::timer_callback(lv_timer_t * timer)
     if(self != nullptr) self->tick();
 }
 
-void SnowGlobeMode::hit_callback(lv_event_t * event)
-{
-    const lv_event_code_t code = lv_event_get_code(event);
-    if(code != LV_EVENT_KEY && code != LV_EVENT_SHORT_CLICKED) return;
-    if(code == LV_EVENT_KEY) {
-        const uint32_t key = lv_event_get_key(event);
-        if(key != LV_KEY_ENTER && key != 32) return;
-    }
-    else if(code == LV_EVENT_SHORT_CLICKED) {
-        /* Enter/encoder buttons already send LV_EVENT_KEY. Ignore their
-         * synthetic click so one physical press produces one storm trigger. */
-        lv_indev_t * indev = lv_event_get_indev(event);
-        if(indev != nullptr) {
-            const lv_indev_type_t type = lv_indev_get_type(indev);
-            if(type == LV_INDEV_TYPE_KEYPAD || type == LV_INDEV_TYPE_ENCODER) return;
-        }
-    }
-    auto * self = static_cast<SnowGlobeMode *>(lv_event_get_user_data(event));
-    if(self != nullptr) self->press();
-}
 
 } /* namespace winter */

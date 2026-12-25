@@ -14,6 +14,7 @@ public:
     ~SnowGlobeMode() override;
 
     bool create(lv_obj_t * parent) override;
+    void destroy() override;
     void tick() override;
     void press() override;
 
@@ -59,7 +60,6 @@ private:
 
     lv_obj_t * parent_ = nullptr;
     lv_obj_t * image_ = nullptr;
-    lv_obj_t * hit_area_ = nullptr;
     lv_timer_t * timer_ = nullptr;
     uint16_t * background_ = nullptr;
     uint16_t * frame_ = nullptr;
@@ -78,7 +78,6 @@ private:
     bool created_ = false;
 
     static void timer_callback(lv_timer_t * timer);
-    static void hit_callback(lv_event_t * event);
 
     bool initialize_scene();
     void initialize_flakes();

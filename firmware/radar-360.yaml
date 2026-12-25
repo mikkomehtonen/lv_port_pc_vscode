@@ -1,4 +1,4 @@
-# GeekMagic Radar 360 (model RD03, stock firmware id "radar21en"): snow globe ESPHome config.
+# GeekMagic Radar 360 (model RD03, stock firmware id "radar21en"): snow globe and throughput instrument ESPHome config.
 # 2.1" round 360x360 panel, GC9B72-compatible controller, 4-wire SPI. ESP32-S3R8, 16 MB flash.
 # ESPHome owns LVGL, the display, input, connectivity and backlight; src/ contains the shared C++ scene.
 #
@@ -16,17 +16,26 @@ esphome:
   includes:
     # Shared application and color packing. Do not include the simulator
     # main.cpp, hal.c or any SDL backend in this firmware. The ESP32 copies the
-    # checked-in background asset instead of compiling the host renderer.
+    # checked-in background asset instead of calling the static scene renderer.
     - ../src/app.cpp
     - ../src/app.h
     - ../src/background.cpp
     - ../src/background.h
     - ../src/display_mode.h
+    - ../src/instrument_background.cpp
+    - ../src/instrument_background.h
+    - ../src/instrument_scene.cpp
+    - ../src/instrument_scene.h
     - ../src/platform.cpp
     - ../src/platform.h
+    - ../src/radar360_config.h
     - ../src/scene.h
+    - ../src/simulated_metrics.cpp
+    - ../src/simulated_metrics.h
     - ../src/snow_globe.cpp
     - ../src/snow_globe.h
+    - ../src/speedometer.cpp
+    - ../src/speedometer.h
     - radar360.cpp
     - radar360.h
   build_flags:
@@ -164,13 +173,13 @@ lvgl:
   buffer_size: 25%
   full_refresh: false
   refresh_interval: 33ms
-  # A blank page suppresses ESPHome's Hello World demo. The shared C++ scene
-  # creates the globe and its invisible input area on this screen.
+  # A blank page suppresses ESPHome's Hello World demo. The shared C++ views
+  # create the globe or instrument and the application owns the invisible input area.
   pages:
     - id: radar_page
   # GPIO38 is active low with the board's external pull-up. ESPHome's native
-  # keypad turns its short press into the same LVGL Enter event as the
-  # simulator keyboard; the shared hit-area callback starts the snowstorm.
+  # keypad turns its press into the same LVGL Enter events as the simulator
+  # keyboard; short press triggers the snowstorm and long press changes views.
   keypads:
     - enter: radar_button
   on_boot:

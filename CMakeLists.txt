@@ -124,7 +124,10 @@ add_executable(${PROJECT_NAME}
   src/app.cpp
   src/platform.cpp
   src/snow_globe.cpp
-  src/scene.cpp)
+  src/scene.cpp
+  src/instrument_scene.cpp
+  src/simulated_metrics.cpp
+  src/speedometer.cpp)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${X11_INCLUDE_DIR})
 target_link_libraries(${PROJECT_NAME} PRIVATE lvgl ${DEMO_LIBS} ${UI_LIB} ${BACKEND_LIBS} ${X11_SHAPE_LIBS})
 
@@ -171,6 +174,28 @@ add_custom_target(check_background
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 
+# The instrument uses the same checked-in RGB565 asset convention. Its host
+# renderer is only needed by the simulator and by explicit asset generation.
+add_executable(instrument_background_generator EXCLUDE_FROM_ALL
+  tools/generate_instrument_background.cpp
+  src/instrument_scene.cpp)
+target_include_directories(instrument_background_generator PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(instrument_background_generator PRIVATE lvgl)
+
+add_custom_target(generate_instrument_background
+  COMMAND $<TARGET_FILE:instrument_background_generator> ${CMAKE_SOURCE_DIR}/src/instrument_background.cpp
+  DEPENDS instrument_background_generator src/instrument_scene.cpp src/instrument_scene.h
+          src/instrument_background.h src/scene.h src/radar360_config.h
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+add_custom_target(check_instrument_background
+  COMMAND $<TARGET_FILE:instrument_background_generator> --check ${CMAKE_SOURCE_DIR}/src/instrument_background.cpp
+  DEPENDS instrument_background_generator src/instrument_scene.cpp src/instrument_scene.h
+          src/instrument_background.h src/scene.h src/radar360_config.h
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
 # Deterministic host checks for the shared snow-globe particle simulation.
 add_executable(snow_globe_tests EXCLUDE_FROM_ALL
   tests/snow_globe_test.cpp
@@ -186,6 +211,20 @@ endif()
 add_custom_target(check_snow_globe
   COMMAND $<TARGET_FILE:snow_globe_tests>
   DEPENDS snow_globe_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+add_executable(simulated_metrics_tests EXCLUDE_FROM_ALL
+  tests/simulated_metrics_test.cpp
+  src/simulated_metrics.cpp)
+target_include_directories(simulated_metrics_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(NOT WIN32)
+  target_link_libraries(simulated_metrics_tests PRIVATE m pthread)
+endif()
+
+add_custom_target(check_simulated_metrics
+  COMMAND $<TARGET_FILE:simulated_metrics_tests>
+  DEPENDS simulated_metrics_tests
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 

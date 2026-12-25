@@ -1,0 +1,102 @@
+#ifndef WINTER_SPEEDOMETER_H
+#define WINTER_SPEEDOMETER_H
+
+#include <cstdint>
+
+#include "display_mode.h"
+#include "instrument_scene.h"
+#include "simulated_metrics.h"
+
+namespace winter {
+
+/* The view depends only on the metrics interface. A network or inference
+ * provider can be substituted without changing the renderer. */
+class SpeedometerMode final : public DisplayMode {
+public:
+    explicit SpeedometerMode(MetricsProvider & provider);
+    ~SpeedometerMode() override;
+
+    bool create(lv_obj_t * parent) override;
+    void destroy() override;
+    void tick() override;
+    /* Short presses are intentionally reserved for a future view action. */
+    void press() override;
+
+private:
+    static constexpr int32_t kWidth = 360;
+    static constexpr int32_t kHeight = 360;
+    static constexpr int32_t kCenterX = 180;
+    static constexpr int32_t kCenterY = 180;
+    static constexpr int32_t kSegmentCount = 60;
+    static constexpr int32_t kMaxDirtyRects = 160;
+    static constexpr int32_t kStartupTicks = 72;
+    static constexpr int32_t kNumericIntervalTicks = 5;
+    static constexpr int32_t kPeakHoldTicks = 120;
+    static constexpr int32_t kBytesPerPixel = 2;
+    static constexpr int32_t kFrameBytes = kWidth * kHeight * kBytesPerPixel;
+    static constexpr float kDecodeMaximum = RADAR360_DECODE_MAX_TOK_S;
+    static constexpr float kPrefillMaximum = RADAR360_PREFILL_MAX_TOK_S;
+
+    lv_obj_t * parent_ = nullptr;
+    lv_obj_t * image_ = nullptr;
+    lv_timer_t * timer_ = nullptr;
+    uint16_t * background_ = nullptr;
+    uint16_t * frame_ = nullptr;
+    lv_image_dsc_t image_descriptor_{};
+    MetricsProvider & provider_;
+
+    MetricsSample target_{};
+    float needle_value_ = 0;
+    float needle_velocity_ = 0;
+    float prefill_value_ = 0;
+    float illumination_ = 0;
+    int32_t tick_count_ = 0;
+    int32_t startup_tick_ = 0;
+    bool startup_active_ = true;
+    bool created_ = false;
+
+    float peak_value_ = 0;
+    int32_t peak_hold_ticks_ = 0;
+    float drawn_peak_value_ = -1;
+    uint8_t drawn_peak_alpha_ = 0;
+    lv_area_t drawn_peak_area_{};
+    float drawn_needle_value_ = -1;
+    lv_area_t drawn_needle_area_{};
+    int32_t drawn_decode_tenths_ = -1;
+    int32_t drawn_prefill_value_ = -1;
+    uint8_t previous_segment_intensity_[kSegmentCount]{};
+
+    lv_area_t dirty_[kMaxDirtyRects]{};
+    uint8_t dirty_count_ = 0;
+    int16_t sine_[1024]{};
+
+    static void timer_callback(lv_timer_t * timer);
+
+    bool initialize_scene();
+    void initialize_sine();
+    void update_startup();
+    void update_needle(float target);
+    void update_prefill(float target);
+    void update_peak(float value);
+    void render_dynamic();
+    void render_arc();
+    void render_needle();
+    void render_numbers();
+    void render_peak();
+    void draw_needle(float value);
+    void draw_peak(float value, uint8_t alpha);
+    uint8_t segment_intensity(int32_t index) const;
+    lv_area_t segment_area(int32_t index) const;
+    lv_area_t needle_area(float value) const;
+    lv_area_t peak_area(float value) const;
+    void gauge_direction(float angle, float & x, float & y) const;
+    void restore_segment(int32_t index);
+    void restore_needle(float value);
+    void restore_area(const lv_area_t & area);
+    void add_dirty(const lv_area_t & area);
+    void submit_dirty();
+};
+
+} /* namespace winter */
+
+#endif /* WINTER_SPEEDOMETER_H */
