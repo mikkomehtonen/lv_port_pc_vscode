@@ -9,6 +9,7 @@
 
 namespace {
 
+using winter::BasaltLiveMetrics;
 using winter::BasaltMetricsState;
 using winter::BasaltRequestMeasurement;
 using winter::BasaltSlotsReading;
@@ -47,8 +48,6 @@ BasaltSlotsReading decoding_slot(float rate)
     result.decode_tok_s = rate;
     result.slots[0].has_id = true;
     result.slots[0].id = 1;
-    result.slots[0].has_started = true;
-    result.slots[0].started = 1000.0;
     result.slots[0].decoding = true;
     result.slots[0].decode_tok_s = rate;
     return result;
@@ -76,13 +75,9 @@ void test_slots_parser()
            "idle slot contributed stale throughput");
     expect(reading.slots[1].decoding && reading.slots[2].decoding,
            "thinking and answering decode phases were not both accepted");
-    expect(reading.slots[3].prefilling && reading.slots[3].has_prefill_done &&
-           reading.slots[3].prefill_done == 1024.0,
-           "prefill counter was not parsed");
-    expect(!reading.slots[4].has_prefill_done, "null prefill counter was not handled");
-    expect(!reading.slots[0].has_started && reading.slots[3].has_started &&
-           reading.slots[3].started == 1700000000.125,
-           "nullable request start identity was not parsed");
+    expect(reading.slots[3].prefilling && reading.slots[4].prefilling &&
+           reading.slots[0].idle && reading.slots[5].idle,
+           "slot states were not classified");
 
     const char * maximum_id = "[{\"id\":18446744073709551615,\"state\":\"idle\"}]";
     expect(winter::parse_basalt_slots(maximum_id, std::strlen(maximum_id), reading) &&
@@ -103,20 +98,29 @@ void test_slots_parser()
         "[{\"id\":1,\"id\":2,\"state\":\"idle\"}]",
         "[{\"state\":\"idle\",\"state\":\"decoding\",\"tok_s\":1}]",
         "[{\"state\":\"decoding\",\"tok_s\":1,\"tok_s\":2}]",
-        "[{\"id\":1,\"state\":\"prefill\",\"started\":-1}]",
-        "[{\"id\":1,\"state\":\"prefill\",\"started\":1,\"started\":2}]",
     };
     for(const char * text : malformed) {
         expect(!winter::parse_basalt_slots(text, std::strlen(text), reading),
                "malformed or incomplete slots response was accepted");
     }
+
+    /* Basalt's prefill_done counts the whole prompt position including the
+     * cached prefix, so the instrument does not read it: whatever shape it
+     * has, an unused field must not change the reading. */
+    const char * unused_fields =
+        "[{\"id\":1,\"state\":\"prefill\",\"prefill_done\":\"nonsense\","
+        "\"started\":{},\"prompt_ms\":-5,\"reused\":[1,2]}]";
+    expect(winter::parse_basalt_slots(unused_fields, std::strlen(unused_fields), reading) &&
+           reading.count == 1 && reading.slots[0].prefilling,
+           "unused slot fields affected the reading");
 }
 
 void test_metrics_parser()
 {
     const char * json = R"json({
       "hardware": {"gpus": [{"name": "ignored", "value": 1}]},
-      "live": {"state": "idle", "prefill_tok_s_mean": 999999},
+      "live": {"state": "reading", "prefill_tok_s_mean": 8123.5,
+               "queue": [{"api": "x"}], "kv": {"used_tokens": 3}},
       "requests": [
         {"id": "r_1167", "prompt_tokens": 42, "reused": 0,
          "prompt_ms": 103.8, "finish": "stop", "decode_tok_s": 115.8},
@@ -130,11 +134,14 @@ void test_metrics_parser()
       "unrelated": [{"deep": {"value": -1.2e+3}}]
     })json";
     BasaltRequestMeasurement requests[winter::kBasaltMaxHistory]{};
+    BasaltLiveMetrics live;
     std::size_t count = 0;
     expect(winter::parse_basalt_metrics(json, std::strlen(json), requests,
-                                        winter::kBasaltMaxHistory, count),
+                                        winter::kBasaltMaxHistory, count, &live),
            "valid metrics history was rejected");
     expect(count == 4, "metrics parser returned the wrong request count");
+    expect(live.has_prefill_tok_s && live.prefill_tok_s == 8123.5,
+           "the server-reported live prefill mean was not parsed");
     expect(requests[0].numeric_identity && requests[0].numeric_id == 1167,
            "numeric request ID was not retained");
     expect_near(requests[0].prefill_tok_s, 42.0f * 1000.0f / 103.8f, 0.01f,
@@ -149,6 +156,30 @@ void test_metrics_parser()
     expect(requests[3].has_completion && !requests[3].has_rate,
            "missing rate fields should be remembered without inventing a rate");
 
+    /* The live output is optional and a missing or null mean is simply absent. */
+    const char * no_live = "{\"requests\": []}";
+    BasaltLiveMetrics absent;
+    expect(winter::parse_basalt_metrics(no_live, std::strlen(no_live), requests,
+                                        winter::kBasaltMaxHistory, count, &absent) &&
+           count == 0 && !absent.has_prefill_tok_s,
+           "a metrics document without a live section was rejected");
+    const char * null_mean =
+        "{\"requests\": [], \"live\": {\"state\": \"reading\", \"prefill_tok_s_mean\": null}}";
+    expect(winter::parse_basalt_metrics(null_mean, std::strlen(null_mean), requests,
+                                        winter::kBasaltMaxHistory, count, &absent) &&
+           !absent.has_prefill_tok_s,
+           "a null live mean was not treated as absent");
+    const char * mean_key_absent =
+        "{\"requests\": [], \"live\": {\"state\": \"reading\"}}";
+    expect(winter::parse_basalt_metrics(mean_key_absent, std::strlen(mean_key_absent),
+                                        requests, winter::kBasaltMaxHistory, count, &absent) &&
+           !absent.has_prefill_tok_s,
+           "a live section without the mean key was rejected");
+    /* The five-argument form keeps working for callers that ignore live. */
+    expect(winter::parse_basalt_metrics(json, std::strlen(json), requests,
+                                        winter::kBasaltMaxHistory, count),
+           "metrics parsing failed without a live output");
+
     const char * malformed[] = {
         "{}",
         "{\"requests\": {}}",
@@ -158,10 +189,18 @@ void test_metrics_parser()
         "{\"requests\": [], \"requests\": []}",
         "{\"requests\": [{\"id\":\"r_1\",\"id\":\"r_2\"}]}",
         "{\"requests\": [{\"id\":\"r_1\",\"prompt_tokens\":1,\"prompt_tokens\":2}]}",
+        "{\"requests\": [], \"live\": {}} trailing",
+        "{\"requests\": [], \"live\": {\"prefill_tok_s_mean\": -1}}",
+        "{\"requests\": [], \"live\": {\"prefill_tok_s_mean\": \"fast\"}}",
+        "{\"requests\": [], \"live\": {\"prefill_tok_s_mean\": 1e999}}",
+        "{\"requests\": [], \"live\": {\"prefill_tok_s_mean\": 1,"
+        " \"prefill_tok_s_mean\": 2}}",
+        "{\"requests\": [], \"live\": {}, \"live\": {}}",
+        "{\"requests\": [], \"live\": [1,2]}",
     };
     for(const char * text : malformed) {
         expect(!winter::parse_basalt_metrics(text, std::strlen(text), requests,
-                                             winter::kBasaltMaxHistory, count),
+                                             winter::kBasaltMaxHistory, count, &absent),
                "malformed or incomplete metrics response was accepted");
     }
 }
@@ -173,15 +212,15 @@ void test_history_transitions_and_hold()
     BasaltRequestMeasurement first = request(10, 100.0f);
 
     /* The first valid history is a baseline, not a burst of old activity. */
-    state.publish(idle, &first, 1, 0);
+    state.publish(idle, &first, 1, BasaltLiveMetrics{}, 0);
     expect(state.sample(0).prefill_tok_s == 0.0f,
            "historical prefill triggered on the first snapshot");
-    state.publish(idle, &first, 1, 1000);
+    state.publish(idle, &first, 1, BasaltLiveMetrics{}, 1000);
     expect(state.sample(1000).prefill_tok_s == 0.0f,
            "unchanged historical prefill retriggered");
 
     BasaltRequestMeasurement second = request(11, 250.0f);
-    state.publish(idle, &second, 1, 2000);
+    state.publish(idle, &second, 1, BasaltLiveMetrics{}, 2000);
     expect_near(state.sample(2000).prefill_tok_s, 250.0f, 0.001f,
                 "new completed prefill did not trigger");
     expect_near(state.sample(3199).prefill_tok_s, 250.0f, 0.001f,
@@ -195,162 +234,109 @@ void test_history_transitions_and_hold()
 
     /* A lower but previously unseen ID can complete out of order. */
     BasaltRequestMeasurement out_of_order = request(9, 175.0f);
-    state.publish(idle, &out_of_order, 1, 4000);
+    state.publish(idle, &out_of_order, 1, BasaltLiveMetrics{}, 4000);
     expect_near(state.sample(4000).prefill_tok_s, 175.0f, 0.001f,
                 "out-of-order completed request was lost");
 }
 
-void test_decode_prefill_concurrency_and_live_delta()
+void test_decode_prefill_concurrency_and_live_rate()
 {
     BasaltMetricsState state;
     BasaltSlotsReading slots = decoding_slot(125.0f);
     BasaltRequestMeasurement prefill = request(20, 800.0f);
-    state.publish(slots, &prefill, 1, 0);
+    state.publish(slots, &prefill, 1, BasaltLiveMetrics{}, 0);
     MetricsSample sample = state.sample(0);
     expect_near(sample.decode_tok_s, 125.0f, 0.001f, "decode was not published");
     /* The first history is baseline, so add a second operation for overlap. */
     BasaltRequestMeasurement overlap = request(21, 900.0f);
-    state.publish(slots, &overlap, 1, 100);
+    state.publish(slots, &overlap, 1, BasaltLiveMetrics{}, 100);
     sample = state.sample(100);
     expect(sample.decode_tok_s > 0.0f && sample.prefill_tok_s > 0.0f,
            "simultaneous decode and prefill were not represented");
 
     slots.decode_tok_s = 0.0f;
     slots.slots[0].decoding = false;
-    state.publish(slots, &overlap, 1, 200);
+    state.publish(slots, &overlap, 1, BasaltLiveMetrics{}, 200);
     expect(state.sample(200).decode_tok_s == 0.0f,
            "decode remained active after generation stopped");
 
+    /* The live prefill rate is the server-reported figure: it appears at once,
+     * the hold follows the newest candidate, and it fades like any peak. */
     BasaltMetricsState live_state;
+    BasaltSlotsReading idle;
+    BasaltLiveMetrics reading;
+    reading.has_prefill_tok_s = true;
+    reading.prefill_tok_s = 1000.0;
+    live_state.publish(idle, nullptr, 0, reading, 0);
+    expect_near(live_state.sample(0).prefill_tok_s, 1000.0f, 0.001f,
+                "the server-reported live prefill was not published");
+    reading.prefill_tok_s = 900.0;
+    live_state.publish(idle, nullptr, 0, reading, 500);
+    expect_near(live_state.sample(500).prefill_tok_s, 1000.0f, 0.001f,
+                "a lower live figure replaced the held peak");
+    expect_near(live_state.sample(1700).prefill_tok_s, 1000.0f, 0.001f,
+                "the hold did not follow the newest candidate");
+    expect_near(live_state.sample(2000).prefill_tok_s, 500.0f, 0.001f,
+                "live prefill did not fade smoothly");
+    expect(live_state.sample(2300).prefill_tok_s == 0.0f,
+           "live prefill fade did not expire");
+
+    /* While the read is in progress the figure refreshes the display. */
+    BasaltMetricsState refresh_state;
+    reading.prefill_tok_s = 4000.0;
+    refresh_state.publish(idle, nullptr, 0, reading, 0);
+    refresh_state.publish(idle, nullptr, 0, reading, 500);
+    expect_near(refresh_state.sample(500).prefill_tok_s, 4000.0f, 0.001f,
+                "a rising live figure did not refresh the display");
+
+    /* The larger of the live and completed measurements wins. */
+    BasaltMetricsState mixed_state;
+    BasaltLiveMetrics mixed_live;
+    mixed_live.has_prefill_tok_s = true;
+    mixed_live.prefill_tok_s = 800.0;
+    BasaltRequestMeasurement completed_request = request(30, 100.0f);
+    mixed_state.publish(idle, &completed_request, 1, mixed_live, 0);
+    expect_near(mixed_state.sample(0).prefill_tok_s, 800.0f, 0.001f,
+                "the live figure was lost behind the history baseline");
+    BasaltRequestMeasurement second_request = request(31, 900.0f);
+    mixed_state.publish(idle, &second_request, 1, mixed_live, 100);
+    expect_near(mixed_state.sample(100).prefill_tok_s, 900.0f, 0.001f,
+                "the larger of live and completed prefill was not published");
+
+    /* An absurd server figure is a sanity failure, not a reading. */
+    BasaltMetricsState absurd_state;
+    BasaltLiveMetrics absurd;
+    absurd.has_prefill_tok_s = true;
+    absurd.prefill_tok_s = 2000000.0;
+    absurd_state.publish(idle, nullptr, 0, absurd, 0);
+    expect(absurd_state.sample(0).prefill_tok_s == 0.0f,
+           "an absurd server prefill figure was published");
+
+    /* Regression: Basalt's /slots prefill_done counter includes the cached
+     * prefix, so observing a prefilling slot alone must never invent a rate. */
+    BasaltMetricsState regression_state;
     BasaltSlotsReading prefill_slots;
     prefill_slots.count = 1;
     prefill_slots.slots[0].has_id = true;
     prefill_slots.slots[0].id = 4;
-    prefill_slots.slots[0].has_started = true;
-    prefill_slots.slots[0].started = 2000.0;
     prefill_slots.slots[0].prefilling = true;
-    prefill_slots.slots[0].has_prefill_done = true;
-    prefill_slots.slots[0].prefill_done = 100.0;
-    live_state.publish(prefill_slots, nullptr, 0, 0);
-    expect(live_state.sample(0).prefill_tok_s == 0.0f,
-           "first prefill counter sample invented a rate");
-    prefill_slots.slots[0].prefill_done = 1100.0;
-    live_state.publish(prefill_slots, nullptr, 0, 1000);
-    expect_near(live_state.sample(1000).prefill_tok_s, 1000.0f, 0.001f,
-                "live prefill delta was not calculated");
-    prefill_slots.slots[0].prefill_done = 1100.0;
-    live_state.publish(prefill_slots, nullptr, 0, 1100);
-    expect_near(live_state.sample(1100).prefill_tok_s, 1000.0f, 0.001f,
-                "unchanged live counter retriggered or cleared the hold");
-    expect_near(live_state.sample(2200).prefill_tok_s, 1000.0f, 0.001f,
-                "live prefill hold ended before its fade");
-    expect(live_state.sample(2800).prefill_tok_s == 0.0f,
-           "live prefill fade did not expire");
-
-    BasaltMetricsState transition_state;
-    BasaltSlotsReading transition;
-    transition.count = 1;
-    transition.slots[0].has_id = true;
-    transition.slots[0].id = 8;
-    transition.slots[0].has_started = true;
-    transition.slots[0].started = 3000.0;
-    transition.slots[0].prefilling = true;
-    transition.slots[0].has_prefill_done = true;
-    transition.slots[0].prefill_done = 100.0;
-    transition_state.publish(transition, nullptr, 0, 0);
-    transition.slots[0].prefilling = false;
-    transition.slots[0].decoding = true;
-    transition.slots[0].prefill_done = 1100.0;
-    transition.decode_tok_s = 50.0f;
-    transition_state.publish(transition, nullptr, 0, 1000);
-    expect_near(transition_state.sample(1000).prefill_tok_s, 1000.0f, 0.001f,
-                "final prefill delta was lost at the decode transition");
-    expect_near(transition_state.sample(1000).decode_tok_s, 50.0f, 0.001f,
-                "concurrent decode was lost at the prefill transition");
-
-    BasaltMetricsState chunked_state;
-    BasaltSlotsReading chunked;
-    chunked.count = 1;
-    chunked.slots[0].has_id = true;
-    chunked.slots[0].id = 12;
-    chunked.slots[0].has_started = true;
-    chunked.slots[0].started = 4000.0;
-    chunked.slots[0].prefilling = true;
-    chunked_state.publish(chunked, nullptr, 0, 0);
-    chunked.slots[0].has_prefill_done = true;
-    chunked.slots[0].prefill_done = 1024.0;
-    chunked_state.publish(chunked, nullptr, 0, 1000);
-    expect_near(chunked_state.sample(1000).prefill_tok_s, 1024.0f, 0.001f,
-                "first numeric counter did not establish a cumulative rate");
-    chunked.slots[0].prefill_done = 2048.0;
-    chunked_state.publish(chunked, nullptr, 0, 2000);
-    expect_near(chunked_state.sample(2000).prefill_tok_s, 1024.0f, 0.001f,
-                "chunk-sized counter update produced a throughput spike");
-    chunked_state.publish(chunked, nullptr, 0, 2500);
-    expect_near(chunked_state.sample(3500).prefill_tok_s, 512.0f, 0.001f,
-                "unchanged counter retriggered the prefill hold");
-
-    BasaltMetricsState startup_state;
-    BasaltSlotsReading already_decoding = decoding_slot(50.0f);
-    startup_state.publish(already_decoding, nullptr, 0, 0);
-    already_decoding.slots[0].has_prefill_done = true;
-    already_decoding.slots[0].prefill_done = 1024.0;
-    startup_state.publish(already_decoding, nullptr, 0, 1000);
-    expect(startup_state.sample(1000).prefill_tok_s == 0.0f,
-           "a counter first seen during decode invented historical prefill");
-
-    /* A slot can be reused without its counter resetting. The started
-     * identity must start a new baseline instead of continuing request A. */
-    BasaltMetricsState consecutive_state;
-    BasaltSlotsReading consecutive;
-    consecutive.count = 1;
-    consecutive.slots[0].has_id = true;
-    consecutive.slots[0].id = 15;
-    consecutive.slots[0].has_started = true;
-    consecutive.slots[0].started = 5000.0;
-    consecutive.slots[0].prefilling = true;
-    consecutive.slots[0].has_prefill_done = true;
-    consecutive.slots[0].prefill_done = 100.0;
-    consecutive_state.publish(consecutive, nullptr, 0, 0);
-    consecutive.slots[0].started = 5001.0;
-    consecutive.slots[0].prefill_done = 5000.0;
-    consecutive_state.publish(consecutive, nullptr, 0, 100);
-    expect(consecutive_state.sample(100).prefill_tok_s == 0.0f,
-           "a reused slot continued the previous request's prefill window");
-    consecutive.slots[0].prefill_done = 6000.0;
-    consecutive_state.publish(consecutive, nullptr, 0, 1100);
-    expect_near(consecutive_state.sample(1100).prefill_tok_s, 1000.0f, 0.001f,
-                "the new request did not establish its own prefill baseline");
-
-    BasaltMetricsState unidentified_state;
-    BasaltSlotsReading unidentified = consecutive;
-    unidentified.slots[0].started = 6000.0;
-    unidentified.slots[0].prefill_done = 100.0;
-    unidentified_state.publish(unidentified, nullptr, 0, 0);
-    unidentified.slots[0].has_started = false;
-    unidentified.slots[0].prefill_done = 5000.0;
-    unidentified_state.publish(unidentified, nullptr, 0, 100);
-    expect(unidentified_state.sample(100).prefill_tok_s == 0.0f,
-           "an unavailable request identity continued a prefill window");
-    unidentified.slots[0].has_started = true;
-    unidentified.slots[0].started = 6001.0;
-    unidentified.slots[0].prefill_done = 6000.0;
-    unidentified_state.publish(unidentified, nullptr, 0, 200);
-    expect(unidentified_state.sample(200).prefill_tok_s == 0.0f,
-           "a request with unavailable identity invented a later rate");
+    regression_state.publish(prefill_slots, nullptr, 0, BasaltLiveMetrics{}, 0);
+    regression_state.publish(prefill_slots, nullptr, 0, BasaltLiveMetrics{}, 500);
+    expect(regression_state.sample(500).prefill_tok_s == 0.0f,
+           "a slot prefill observation fabricated a prefill rate");
 }
 
 void test_invalidation_and_staleness()
 {
     BasaltMetricsState state;
     BasaltSlotsReading slots = decoding_slot(300.0f);
-    state.publish(slots, nullptr, 0, 100);
+    state.publish(slots, nullptr, 0, BasaltLiveMetrics{}, 100);
     expect(state.sample(2099).decode_tok_s == 300.0f,
            "fresh decode snapshot became stale too early");
     expect(state.sample(2100).decode_tok_s == 0.0f,
            "stale decode snapshot remained active");
 
-    state.publish(slots, nullptr, 0, 3000);
+    state.publish(slots, nullptr, 0, BasaltLiveMetrics{}, 3000);
     state.invalidate();
     expect(state.sample(3000).decode_tok_s == 0.0f &&
            state.sample(3000).prefill_tok_s == 0.0f,
@@ -358,7 +344,7 @@ void test_invalidation_and_staleness()
 
     BasaltMetricsState slow_poll_state;
     slow_poll_state.set_stale_timeout(5000);
-    slow_poll_state.publish(slots, nullptr, 0, 100);
+    slow_poll_state.publish(slots, nullptr, 0, BasaltLiveMetrics{}, 100);
     expect(slow_poll_state.sample(5099).decode_tok_s == 300.0f,
            "configured polling freshness window expired too early");
     expect(slow_poll_state.sample(5100).decode_tok_s == 0.0f,
@@ -415,7 +401,7 @@ int main()
         test_slots_parser();
         test_metrics_parser();
         test_history_transitions_and_hold();
-        test_decode_prefill_concurrency_and_live_delta();
+        test_decode_prefill_concurrency_and_live_rate();
         test_invalidation_and_staleness();
         test_configuration_validation();
         test_bounded_response_rows();

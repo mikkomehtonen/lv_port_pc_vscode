@@ -30,10 +30,6 @@ struct BasaltSlotMetric {
     bool prefilling = false;
     bool idle = false;
     float decode_tok_s = 0.0f;
-    bool has_prefill_done = false;
-    double prefill_done = 0.0;
-    bool has_started = false;
-    double started = 0.0;
 };
 
 struct BasaltSlotsReading {
@@ -54,13 +50,24 @@ struct BasaltRequestMeasurement {
     float prefill_tok_s = 0.0f;
 };
 
+/* The server's own live prefill figure from the /metrics "live" section: the
+ * mean rate over newly read prompt tokens, excluding the cached prefix. It is
+ * absent while no prompt read is in progress. Basalt's /slots prefill_done
+ * counter is deliberately not used for rates: it counts the whole prompt
+ * position including the cached prefix. */
+struct BasaltLiveMetrics {
+    bool has_prefill_tok_s = false;
+    double prefill_tok_s = 0.0;
+};
+
 /* Parse only the fields used by the instrument. Unknown JSON values are
  * skipped without allocating a DOM or retaining unrelated metrics. */
 bool parse_basalt_slots(const char * json, std::size_t size,
                         BasaltSlotsReading & reading);
 bool parse_basalt_metrics(const char * json, std::size_t size,
                           BasaltRequestMeasurement * requests,
-                          std::size_t capacity, std::size_t & count);
+                          std::size_t capacity, std::size_t & count,
+                          BasaltLiveMetrics * live = nullptr);
 
 /* Worker-side state transition logic is separate from sockets so it can be
  * tested deterministically. All timestamps are monotonic milliseconds. */
@@ -74,9 +81,14 @@ public:
     /* The provider derives this from its poll interval and request timeouts;
      * the default keeps deterministic state tests bounded at two seconds. */
     void set_stale_timeout(std::uint64_t timeout_ms);
+    /* Publish one poll cycle. Decode comes from /slots; the live prefill rate
+     * is the server-reported /metrics figure; completed requests contribute
+     * their uncached-prompt measurement once. A prefill peak is held briefly
+     * and then fades to zero. */
     void publish(const BasaltSlotsReading & slots,
                  const BasaltRequestMeasurement * requests,
-                 std::size_t request_count, std::uint64_t now_ms);
+                 std::size_t request_count, const BasaltLiveMetrics & live,
+                 std::uint64_t now_ms);
     void invalidate();
     MetricsSample sample(std::uint64_t now_ms) const;
 
@@ -88,20 +100,6 @@ private:
         std::uint32_t hash = 0;
     };
 
-    struct PreviousPrefill {
-        bool valid = false;
-        bool idle = false;
-        bool has_prefill_done = false;
-        std::uint64_t id = 0;
-        double done = 0.0;
-        bool has_started = false;
-        double started = 0.0;
-        std::uint64_t timestamp_ms = 0;
-        std::uint64_t started_ms = 0;
-        double baseline_done = 0.0;
-        bool measuring = false;
-    };
-
     MetricsSample sample_{};
     bool valid_ = false;
     std::uint64_t stale_timeout_ms_ = kStaleTimeoutMs;
@@ -111,11 +109,8 @@ private:
     SeenRequest seen_[kBasaltMaxHistory]{};
     std::size_t seen_next_ = 0;
     bool history_initialized_ = false;
-    PreviousPrefill previous_prefill_[kBasaltMaxSlots]{};
 
     float current_prefill(std::uint64_t now_ms) const;
-    float update_live_prefill(const BasaltSlotsReading & slots,
-                              std::uint64_t now_ms);
     float update_completed_prefill(const BasaltRequestMeasurement * requests,
                                    std::size_t request_count);
     bool was_seen(const BasaltRequestMeasurement & request) const;

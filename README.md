@@ -171,18 +171,20 @@ poll interval, and a 1500 ms timeout. Set `RADAR360_METRICS_PROVIDER=simulated`
 to explicitly select the simulator provider.
 
 The provider uses Basalt's `/slots` endpoint for live decode rates and its JSON
-`/metrics` response for completed prefill measurements. Decode is the sum of
-slots whose state is `decoding`, covering both thinking and answering. Prefill
-uses completed uncached-prompt timings and a cumulative per-slot counter window;
-it does not use the retained `prefill_tok_s_mean` value as instantaneous
-throughput. Live windows are tied to the slot's nullable `started` request
-timestamp, so a reused slot or missing identity cannot continue an earlier
-request's measurement. A measured prefill peak is held briefly and then fades to
-zero. Snapshot freshness is derived from the poll interval and two bounded HTTP
-request timeouts, with scheduling margin. Invalid or incomplete responses,
-connection failures, and stale snapshots produce zero rather than simulated
-fallback data. Networking and JSON parsing run in one background worker; the
-LVGL thread only reads a synchronized snapshot, and polling stops when the
+`/metrics` response for prefill measurements. Decode is the sum of slots whose
+state is `decoding`, covering both thinking and answering. Prefill uses the
+`prefill_tok_s_mean` figure Basalt itself reports in the `/metrics` `live`
+section — the mean over newly read tokens, excluding the cached prefix — plus
+completed-request measurements from uncached prompt tokens and `prompt_ms`.
+The `/slots` `prefill_done` counter is deliberately not used for rates: it
+counts the whole prompt position including the cached prefix, so deriving a
+rate from it overstates prefill throughput by the cache-reuse ratio. A
+measured prefill peak is held briefly and then fades to zero. Snapshot
+freshness is derived from the poll interval and two bounded HTTP request
+timeouts, with scheduling margin. Invalid or incomplete responses, connection
+failures, and stale snapshots produce zero rather than simulated fallback
+data. Networking and JSON parsing run in one background worker; the LVGL
+thread only reads a synchronized snapshot, and polling stops when the
 speedometer view is not visible. POSIX uses nonblocking sockets and bounded
 asynchronous hostname resolution. ESP-IDF and WinHTTP apply remaining deadlines
 between synchronous backend operations; those platform calls remain
@@ -240,9 +242,9 @@ cmake --build build --target check_basalt_http
 ```
 
 The Basalt checks cover streaming JSON parsing, bounded retention, historical
-baseline suppression, request-identity transitions, live/completed prefill
-transitions, concurrent decode and prefill, smooth fade-out, invalidation, and
-stale snapshots. On POSIX hosts, the HTTP checks cover loopback hostname
+baseline suppression, the server-reported live prefill rate, completed
+prefill measurements, concurrent decode and prefill, smooth fade-out,
+invalidation, and stale snapshots. On POSIX hosts, the HTTP checks cover loopback hostname
 resolution, absolute header/body deadlines, and cancellation. The ESP32 copies the
 checked-in instrument asset into PSRAM just as it does for
 the snow globe; the static scene renderer is not called in firmware builds.

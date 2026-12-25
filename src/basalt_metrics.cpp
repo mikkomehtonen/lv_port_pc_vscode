@@ -452,8 +452,6 @@ bool parse_slot_object(JsonInput & input, BasaltSlotMetric & metric)
     bool seen_id = false;
     bool seen_state = false;
     bool has_token_rate = false;
-    bool seen_prefill_done = false;
-    bool seen_started = false;
     double token_rate = 0.0;
     if(!consume(input, '{')) return false;
     if(!consume_if(input, '}')) {
@@ -491,38 +489,6 @@ bool parse_slot_object(JsonInput & input, BasaltSlotMetric & metric)
                 has_token_rate = true;
                 if(!parse_number(input, token_rate) || !finite_nonnegative(token_rate))
                     return false;
-            }
-            else if(key.equals("prefill_done")) {
-                if(seen_prefill_done) return false;
-                seen_prefill_done = true;
-                double done = 0.0;
-                bool is_null = false;
-                if(!parse_nullable_number(input, done, is_null)) return false;
-                if(!is_null) {
-                    if(!finite_nonnegative(done)) return false;
-                    metric.prefill_done = done;
-                    metric.has_prefill_done = true;
-                }
-                else {
-                    metric.prefill_done = 0.0;
-                    metric.has_prefill_done = false;
-                }
-            }
-            else if(key.equals("started")) {
-                if(seen_started) return false;
-                seen_started = true;
-                double started = 0.0;
-                bool is_null = false;
-                if(!parse_nullable_number(input, started, is_null)) return false;
-                if(!is_null) {
-                    if(!finite_nonnegative(started)) return false;
-                    metric.started = started;
-                    metric.has_started = true;
-                }
-                else {
-                    metric.started = 0.0;
-                    metric.has_started = false;
-                }
             }
             else if(!skip_value(input, 1)) {
                 return false;
@@ -682,11 +648,51 @@ bool parse_history_array(JsonInput & input, BasaltRequestMeasurement * requests,
     return true;
 }
 
+/* The live section's prefill figure is the server's own mean over newly read
+ * tokens. Every other live field (state, queue, kv, ...) is skipped: the
+ * instrument derives nothing else from it. */
+bool parse_live_object(JsonInput & input, BasaltLiveMetrics & live)
+{
+    live = BasaltLiveMetrics{};
+    bool seen_prefill_mean = false;
+    if(!consume(input, '{')) return false;
+    if(!consume_if(input, '}')) {
+        for(;;) {
+            JsonString key;
+            if(!parse_string(input, key) || !consume(input, ':')) return false;
+            if(key.equals("prefill_tok_s_mean")) {
+                if(seen_prefill_mean) return false;
+                seen_prefill_mean = true;
+                double mean = 0.0;
+                bool is_null = false;
+                if(!parse_nullable_number(input, mean, is_null)) return false;
+                if(!is_null) {
+                    if(!finite_nonnegative(mean)) return false;
+                    live.prefill_tok_s = mean;
+                    live.has_prefill_tok_s = true;
+                }
+            }
+            else if(!skip_value(input, 1)) {
+                return false;
+            }
+
+            if(consume_if(input, '}')) break;
+            if(!consume(input, ',')) return false;
+        }
+    }
+    return true;
+}
+
 bool parse_metrics_stream(JsonInput & input, BasaltRequestMeasurement * requests,
-                          std::size_t capacity, std::size_t & count)
+                          std::size_t capacity, std::size_t & count,
+                          BasaltLiveMetrics * live)
 {
     count = 0;
+    BasaltLiveMetrics local_live;
+    BasaltLiveMetrics & live_target = live != nullptr ? *live : local_live;
+    live_target = BasaltLiveMetrics{};
     bool found_requests = false;
+    bool found_live = false;
     if(!consume(input, '{')) return false;
     if(consume_if(input, '}')) return false;
     for(;;) {
@@ -696,6 +702,10 @@ bool parse_metrics_stream(JsonInput & input, BasaltRequestMeasurement * requests
             if(found_requests || !parse_history_array(input, requests, capacity, count))
                 return false;
             found_requests = true;
+        }
+        else if(key.equals("live")) {
+            if(found_live || !parse_live_object(input, live_target)) return false;
+            found_live = true;
         }
         else if(!skip_value(input, 1)) {
             return false;
@@ -757,13 +767,14 @@ bool parse_basalt_slots(const char * json, std::size_t size,
 
 bool parse_basalt_metrics(const char * json, std::size_t size,
                           BasaltRequestMeasurement * requests,
-                          std::size_t capacity, std::size_t & count)
+                          std::size_t capacity, std::size_t & count,
+                          BasaltLiveMetrics * live)
 {
     if((json == nullptr && size != 0) || (requests == nullptr && capacity != 0))
         return false;
     MemoryReader reader{json, size, 0};
     JsonInput input(&memory_read, &reader, static_cast<std::uint64_t>(size));
-    return parse_metrics_stream(input, requests, capacity, count);
+    return parse_metrics_stream(input, requests, capacity, count, live);
 }
 
 void BasaltMetricsState::set_stale_timeout(std::uint64_t timeout_ms)
@@ -780,8 +791,6 @@ void BasaltMetricsState::reset()
     seen_next_ = 0;
     history_initialized_ = false;
     for(std::size_t i = 0; i < kBasaltMaxHistory; ++i) seen_[i] = SeenRequest{};
-    for(std::size_t i = 0; i < kBasaltMaxSlots; ++i)
-        previous_prefill_[i] = PreviousPrefill{};
 }
 
 bool BasaltMetricsState::was_seen(const BasaltRequestMeasurement & request) const
@@ -828,124 +837,6 @@ float BasaltMetricsState::update_completed_prefill(
     return peak;
 }
 
-float BasaltMetricsState::update_live_prefill(const BasaltSlotsReading & slots,
-                                               std::uint64_t now_ms)
-{
-    PreviousPrefill next[kBasaltMaxSlots]{};
-    std::size_t next_count = 0;
-    float peak = 0.0f;
-
-    auto store = [&](const BasaltSlotMetric & metric, std::uint64_t started_ms,
-                     double baseline_done, bool measuring,
-                     const PreviousPrefill * done_source) {
-        if(next_count >= kBasaltMaxSlots) return;
-        PreviousPrefill & previous = next[next_count++];
-        previous.valid = true;
-        previous.idle = metric.idle;
-        previous.id = metric.id;
-        if(done_source != nullptr) {
-            previous.has_prefill_done = done_source->has_prefill_done;
-            previous.done = done_source->done;
-            previous.has_started = done_source->has_started;
-            previous.started = done_source->started;
-        }
-        else {
-            previous.has_prefill_done = metric.has_prefill_done;
-            previous.done = metric.prefill_done;
-            previous.has_started = metric.has_started;
-            previous.started = metric.started;
-        }
-        previous.timestamp_ms = now_ms;
-        previous.started_ms = started_ms;
-        previous.baseline_done = baseline_done;
-        previous.measuring = measuring;
-    };
-
-    auto measure = [&](double done, std::uint64_t started_ms, double baseline_done) {
-        if(now_ms <= started_ms || done < baseline_done) return;
-        const double elapsed_s = static_cast<double>(now_ms - started_ms) / 1000.0;
-        const float candidate = finite_rate((done - baseline_done) / elapsed_s);
-        if(candidate > peak) peak = candidate;
-    };
-
-    for(std::size_t i = 0; i < slots.count; ++i) {
-        const BasaltSlotMetric & metric = slots.slots[i];
-        if(!metric.has_id) continue;
-        const PreviousPrefill * old = nullptr;
-        for(std::size_t j = 0; j < kBasaltMaxSlots; ++j) {
-            if(previous_prefill_[j].valid && previous_prefill_[j].id == metric.id) {
-                old = &previous_prefill_[j];
-                break;
-            }
-        }
-
-        /* Basalt's started value is an epoch timestamp, not a slot ID. It
-         * distinguishes consecutive requests which reuse a slot and whose
-         * token counter happens to increase rather than reset. */
-        const bool same_request = old != nullptr && old->has_started &&
-                                  metric.has_started && old->started == metric.started;
-        const bool counter_reset = old != nullptr && old->has_prefill_done &&
-                                   metric.has_prefill_done &&
-                                   metric.prefill_done < old->done;
-        const bool active = metric.prefilling || metric.decoding;
-        const bool continues = old != nullptr && old->measuring && same_request &&
-                               !counter_reset;
-
-        if(active && !continues) {
-            /* Start a cumulative window only for an observed prefill with a
-             * known request identity. An idle zero counter gives a useful
-             * nearby baseline; otherwise the first numeric counter becomes
-             * the baseline and no rate is invented for that sample. */
-            std::uint64_t started_ms = now_ms;
-            double baseline_done = metric.has_prefill_done ? metric.prefill_done : 0.0;
-            if(old != nullptr && old->idle && old->has_prefill_done &&
-               old->done == 0.0 && metric.has_started) {
-                started_ms = old->timestamp_ms;
-                baseline_done = 0.0;
-            }
-            const bool measuring = metric.prefilling && metric.has_started;
-            if(measuring && metric.has_prefill_done)
-                measure(metric.prefill_done, started_ms, baseline_done);
-            /* If the first observation is already decoding, or its request
-             * identity is unavailable, retain only a baseline. Continuing a
-             * later counter would invent prefill from another request. */
-            store(metric, started_ms, baseline_done, measuring, nullptr);
-            continue;
-        }
-
-        if(continues) {
-            if(metric.has_prefill_done) {
-                if(!old->has_prefill_done || metric.prefill_done > old->done)
-                    measure(metric.prefill_done, old->started_ms, old->baseline_done);
-                /* A numeric decoding counter is the final prefill update for
-                 * this request. Keep measuring only while prefill continues. */
-                store(metric, old->started_ms, old->baseline_done,
-                      metric.prefilling, nullptr);
-            }
-            else if(active) {
-                /* Null is Basalt's not-yet-available counter value. Preserve
-                 * the original window and numeric baseline across it, but only
-                 * while the request identity remains available and unchanged. */
-                store(metric, old->started_ms, old->baseline_done, true, old);
-            }
-            else {
-                store(metric, now_ms, 0.0, false, nullptr);
-            }
-            continue;
-        }
-
-        /* No active measurement window: retain an idle/numeric baseline for
-         * a possible near-term prefill, but do not manufacture a rate. */
-        store(metric, now_ms, metric.has_prefill_done ? metric.prefill_done : 0.0,
-              false, nullptr);
-    }
-
-    for(std::size_t i = 0; i < kBasaltMaxSlots; ++i) {
-        previous_prefill_[i] = i < next_count ? next[i] : PreviousPrefill{};
-    }
-    return peak;
-}
-
 float BasaltMetricsState::current_prefill(std::uint64_t now_ms) const
 {
     if(!valid_ || !std::isfinite(sample_.prefill_tok_s) ||
@@ -959,7 +850,9 @@ float BasaltMetricsState::current_prefill(std::uint64_t now_ms) const
 
 void BasaltMetricsState::publish(const BasaltSlotsReading & slots,
                                  const BasaltRequestMeasurement * requests,
-                                 std::size_t request_count, std::uint64_t now_ms)
+                                 std::size_t request_count,
+                                 const BasaltLiveMetrics & live,
+                                 std::uint64_t now_ms)
 {
     if(request_count != 0 && requests == nullptr) {
         invalidate();
@@ -968,7 +861,10 @@ void BasaltMetricsState::publish(const BasaltSlotsReading & slots,
     sample_.decode_tok_s = std::isfinite(slots.decode_tok_s) && slots.decode_tok_s > 0.0f
                                ? slots.decode_tok_s
                                : 0.0f;
-    const float live_prefill = update_live_prefill(slots, now_ms);
+    /* The live rate is the figure Basalt itself reports for the read in
+     * progress: newly read tokens only, never the cached prefix. */
+    const float live_prefill =
+        live.has_prefill_tok_s ? finite_rate(live.prefill_tok_s) : 0.0f;
     const float completed_prefill = update_completed_prefill(requests, request_count);
     const float candidate = std::max(live_prefill, completed_prefill);
     if(candidate > 0.0f) {
@@ -1191,13 +1087,14 @@ void BasaltMetricsProvider::worker_main(std::shared_ptr<SharedState> state)
                          cycle_deadline_ms)) {
                 JsonInput input(&http_read_callback, &client, kMaxMetricsResponseBytes);
                 std::size_t count = 0;
+                BasaltLiveMetrics live;
                 valid = parse_metrics_stream(input, state->requests,
-                                             kBasaltMaxHistory, count);
+                                             kBasaltMaxHistory, count, &live);
                 if(valid) {
                     StateLock lock(state->mutex);
                     if(generation == state->generation.load() && state->active.load())
                         state->logic.publish(state->slots, state->requests, count,
-                                             radar_monotonic_ms());
+                                             live, radar_monotonic_ms());
                 }
                 http_close(client);
             }
