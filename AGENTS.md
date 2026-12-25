@@ -33,5 +33,5 @@
 ## ESP32 firmware
 
 - Compile from the repository root with `./scripts/build.sh`; it uses Docker with ESPHome pinned to `2026.12.2`. Compile-only verification must not run `./scripts/upload.sh` (which uploads to `radar21en.local`) or flash firmware.
-- Treat `firmware/radar-360.yaml` as the hardware contract: preserve rotation `90`, display initialization and GPIOs, Wi-Fi/encrypted API/OTA, captive portal, safe mode, and the 20-second startup delay. Keep `LV_INV_BUF_SIZE=320`; the default 32 slots can turn calm partial redraws into full-screen refreshes.
+- Treat `firmware/radar-360.yaml` as the hardware contract: preserve rotation `90`, display initialization and GPIOs, Wi-Fi/encrypted API/OTA, captive portal, and safe mode. Keep `LV_INV_BUF_SIZE=320`; the default 32 slots can turn calm partial redraws into full-screen refreshes.
 - Do not edit `firmware/secrets.yaml` or `orig/`; they contain credentials and stock firmware artifacts. An ESPHome compile does not validate physical display, button, PSRAM, or network behavior.

@@ -208,14 +208,6 @@ lvgl:
     - enter: radar_button
   on_boot:
     - then:
-        - logger.log:
-            format: LVGL initialized
-            level: DEBUG
-        # Temporary hardware-test delay and diagnostics; keep for the next test.
-        - delay: 20s
-        - logger.log:
-            format: Starting snow globe
-            level: DEBUG
         - lambda: |-
             radar360_configure_metrics("${metrics_provider}", "${basalt_host}",
                                        ${basalt_port}, ${basalt_poll_interval_ms},
