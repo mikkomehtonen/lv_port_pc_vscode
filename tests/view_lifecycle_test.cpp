@@ -21,6 +21,9 @@ void expect(bool condition, const char * message)
 struct CountingProvider final : winter::MetricsProvider {
     winter::SimulatedMetricsProvider simulated;
     int updates = 0;
+    bool active = false;
+
+    void set_active(bool value) override { active = value; }
 
     winter::MetricsSample update(float elapsed_seconds) override
     {
@@ -69,6 +72,7 @@ void test_repeated_view_switching()
     winter::Application application;
     expect(application.start(snow, speedometer, false), "initial view start failed");
     expect(snow.created_ && !speedometer.created_, "wrong initial view");
+    expect(!provider.active, "speedometer provider was active with the snow globe");
     expect(timer_count(&snow) == 1 && timer_count(&speedometer) == 0,
            "initial view timer count is incorrect");
 
@@ -82,6 +86,8 @@ void test_repeated_view_switching()
         const bool speedometer_active = step % 2 == 0;
         expect(speedometer.created_ == speedometer_active &&
                snow.created_ == !speedometer_active, "wrong active view after switch");
+        expect(provider.active == speedometer_active,
+               "provider activation did not follow the visible view");
         expect(timer_count(&speedometer) == (speedometer_active ? 1 : 0) &&
                timer_count(&snow) == (speedometer_active ? 0 : 1),
                "view switch duplicated or leaked a timer");
@@ -112,6 +118,7 @@ void test_repeated_view_switching()
 
     application.destroy();
     expect(!snow.created_ && !speedometer.created_, "destroy left a view active");
+    expect(!provider.active, "destroy left the metrics provider active");
     expect(timer_count(&snow) == 0 && timer_count(&speedometer) == 0,
            "destroy left a mode timer registered");
     lv_display_delete(display);

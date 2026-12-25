@@ -5,7 +5,7 @@
 
 #include "display_mode.h"
 #include "instrument_scene.h"
-#include "simulated_metrics.h"
+#include "metrics.h"
 
 namespace winter {
 
@@ -26,6 +26,10 @@ class SpeedometerMode final : public DisplayMode {
 public:
     explicit SpeedometerMode(MetricsProvider & provider);
     ~SpeedometerMode() override;
+
+    /* Configuration is normally selected before create(). Changing providers
+     * while visible is rejected by leaving the current provider in place. */
+    void set_metrics_provider(MetricsProvider & provider);
 
     bool create(lv_obj_t * parent) override;
     void destroy() override;
@@ -55,7 +59,7 @@ private:
     uint16_t * background_ = nullptr;
     uint16_t * frame_ = nullptr;
     lv_image_dsc_t image_descriptor_{};
-    MetricsProvider & provider_;
+    MetricsProvider * provider_;
 
     MetricsSample target_{};
     float needle_value_ = 0;

@@ -4,22 +4,9 @@
 #include <cstdint>
 
 #include "radar360_config.h"
+#include "metrics.h"
 
 namespace winter {
-
-/* Token rates are expressed in tokens per second. The two rates are
- * independent so a prefill can overlap with an ongoing decode. */
-struct MetricsSample {
-    float decode_tok_s = 0;
-    float prefill_tok_s = 0;
-};
-
-/* Renderer-independent interface for real and simulated metrics sources. */
-class MetricsProvider {
-public:
-    virtual ~MetricsProvider() = default;
-    virtual MetricsSample update(float elapsed_seconds) = 0;
-};
 
 /* A small, allocation-free workload generator for simulator and tests.
  * update() advances a fixed 30 Hz simulation. Positive elapsed times larger

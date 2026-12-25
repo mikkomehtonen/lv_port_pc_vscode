@@ -143,20 +143,64 @@ view's timer, image, and framebuffers before creating the other view.
 
 The speedometer shows decode throughput on a damped analog needle (0–500 tok/s,
 one decimal) and prefill throughput on a segmented cyan outer arc (0–20,000
-tok/s, integer). It includes a startup self-test, peak-hold marker, and a
-continuous simulated coding-agent workload. The ranges are compile-time
-constants (override `RADAR360_DECODE_MAX_TOK_S` and
-`RADAR360_PREFILL_MAX_TOK_S` at build time); automatic scaling
-and real inference/network providers are intentionally not implemented yet.
-The provider is separate from rendering so a real metrics source can be added
-later. For deterministic simulator screenshots, set
+tok/s, integer). It includes a startup self-test and a peak-hold marker. The
+ranges are compile-time constants (override `RADAR360_DECODE_MAX_TOK_S` and
+`RADAR360_PREFILL_MAX_TOK_S` at build time). Rendering is independent of the
+metrics provider, so the same instrument works with simulated and live data.
+For deterministic simulator screenshots with the simulated provider, set
 `RADAR360_METRICS_SCENARIO` to `idle`, `decode`, `prefill`, `both`, or `maximum`.
+
+### Basalt metrics
+
+The PC simulator defaults to the original simulated workload. Select a real
+Basalt server with environment variables when starting it (directly or through
+the `run` target):
+
+```bash
+RADAR360_METRICS_PROVIDER=basalt \
+RADAR360_BASALT_HOST=192.168.10.37 \
+RADAR360_BASALT_PORT=1234 \
+RADAR360_BASALT_POLL_INTERVAL_MS=500 \
+RADAR360_BASALT_TIMEOUT_MS=1500 \
+cmake --build build --target run
+```
+
+`RADAR360_BASALT_HOST` accepts an IPv4 address or a hostname resolvable by the
+host. Its default is `127.0.0.1`; the other defaults are port `1234`, a 500 ms
+poll interval, and a 1500 ms timeout. Set `RADAR360_METRICS_PROVIDER=simulated`
+to explicitly select the simulator provider.
+
+The provider uses Basalt's `/slots` endpoint for live decode rates and its JSON
+`/metrics` response for completed prefill measurements. Decode is the sum of
+slots whose state is `decoding`, covering both thinking and answering. Prefill
+uses completed uncached-prompt timings and a cumulative per-slot counter window;
+it does not use the retained `prefill_tok_s_mean` value as instantaneous
+throughput. Live windows are tied to the slot's nullable `started` request
+timestamp, so a reused slot or missing identity cannot continue an earlier
+request's measurement. A measured prefill peak is held briefly and then fades to
+zero. Snapshot freshness is derived from the poll interval and two bounded HTTP
+request timeouts, with scheduling margin. Invalid or incomplete responses,
+connection failures, and stale snapshots produce zero rather than simulated
+fallback data. Networking and JSON parsing run in one background worker; the
+LVGL thread only reads a synchronized snapshot, and polling stops when the
+speedometer view is not visible. POSIX uses nonblocking sockets and bounded
+asynchronous hostname resolution. ESP-IDF and WinHTTP apply remaining deadlines
+between synchronous backend operations; those platform calls remain
+best-effort and need on-target validation.
 
 The ESPHome configuration is in [`firmware/radar-360.yaml`](firmware/radar-360.yaml).
 ESPHome owns LVGL initialization, the MIPI SPI display, input, and the main loop;
-the shared C++ application, snow-globe, speedometer, and simulated provider are
+the shared C++ application, snow-globe, speedometer, and selectable providers are
 included through `esphome.includes`. Range overrides live in
 [`src/radar360_config.h`](src/radar360_config.h).
+
+For firmware, change the `metrics_provider`, `basalt_host`, `basalt_port`,
+`basalt_poll_interval_ms`, and `basalt_timeout_ms` substitutions at the top of
+the YAML. Use an IPv4 address or a DNS name resolvable by the ESP32; a
+single-label hostname that only resolves on a development PC is not sufficient.
+Set `metrics_provider` to `simulated` to retain the deterministic workload.
+The checked-in address is an example for the current lab network and should be
+replaced with the actual Basalt server address before deployment.
 
 ### Embedded ESP32 background
 
@@ -187,8 +231,20 @@ cmake --build build --target generate_instrument_background
 cmake --build build --target check_instrument_background
 ```
 
-Run the deterministic provider checks with `cmake --build build --target check_simulated_metrics`.
-The ESP32 copies the checked-in instrument asset into PSRAM just as it does for
+Run the deterministic provider and state-transition checks with:
+
+```bash
+cmake --build build --target check_simulated_metrics
+cmake --build build --target check_basalt_metrics
+cmake --build build --target check_basalt_http
+```
+
+The Basalt checks cover streaming JSON parsing, bounded retention, historical
+baseline suppression, request-identity transitions, live/completed prefill
+transitions, concurrent decode and prefill, smooth fade-out, invalidation, and
+stale snapshots. On POSIX hosts, the HTTP checks cover loopback hostname
+resolution, absolute header/body deadlines, and cancellation. The ESP32 copies the
+checked-in instrument asset into PSRAM just as it does for
 the snow globe; the static scene renderer is not called in firmware builds.
 
 ## Using your LVGL Editor UI

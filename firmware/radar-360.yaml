@@ -10,6 +10,14 @@
 substitutions:
   # Keep "radar21en" for the FIRST upload through the stock firmware's /api/ota (it checks this).
   name: radar21en
+  # Select "simulated" for the original deterministic workload. For real
+  # inference, use the Basalt IPv4 address or a DNS name resolvable by the
+  # ESP32 (not a development-PC-only single-label hostname).
+  metrics_provider: "basalt"
+  basalt_host: "192.168.10.37"
+  basalt_port: 1234
+  basalt_poll_interval_ms: 500
+  basalt_timeout_ms: 1500
 
 esphome:
   name: ${name}
@@ -19,6 +27,10 @@ esphome:
     # checked-in background asset instead of calling the static scene renderer.
     - ../src/app.cpp
     - ../src/app.h
+    - ../src/basalt_http.cpp
+    - ../src/basalt_http.h
+    - ../src/basalt_metrics.cpp
+    - ../src/basalt_metrics.h
     - ../src/background.cpp
     - ../src/background.h
     - ../src/display_mode.h
@@ -26,6 +38,7 @@ esphome:
     - ../src/instrument_background.h
     - ../src/instrument_scene.cpp
     - ../src/instrument_scene.h
+    - ../src/metrics.h
     - ../src/platform.cpp
     - ../src/platform.h
     - ../src/radar360_config.h
@@ -77,6 +90,17 @@ wifi:
     password: !secret fallback_password
 
 captive_portal:
+
+# Pull in ESP-IDF's HTTP client for the native Basalt worker. The provider
+# uses its own low-priority task and streaming parser; it does not schedule
+# blocking http_request actions on ESPHome's main loop. Basalt is plain HTTP,
+# so no CA bundle is needed for this integration.
+http_request:
+  timeout: 1500ms
+  max_concurrent_requests: 1
+  buffer_size_rx: 1024
+  buffer_size_tx: 512
+  follow_redirects: false
 
 safe_mode:
 
@@ -192,6 +216,10 @@ lvgl:
         - logger.log:
             format: Starting snow globe
             level: DEBUG
+        - lambda: |-
+            radar360_configure_metrics("${metrics_provider}", "${basalt_host}",
+                                       ${basalt_port}, ${basalt_poll_interval_ms},
+                                       ${basalt_timeout_ms});
         - lambda: |-
             radar360_initialize();
         - logger.log:

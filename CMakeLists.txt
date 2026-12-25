@@ -96,6 +96,10 @@ if(CONFIG_LV_USE_WINDOWS)
   # LVGL's Win32 driver only needs the Win32 GDI libraries.
   list(APPEND BACKEND_LIBS gdi32 user32)
 endif()
+if(WIN32)
+  # The Basalt HTTP backend uses WinHTTP for both Windows LVGL backends.
+  list(APPEND BACKEND_LIBS winhttp)
+endif()
 
 set(DEMO_LIBS "")
 if(CONFIG_LV_BUILD_DEMOS)
@@ -127,6 +131,8 @@ add_executable(${PROJECT_NAME}
   src/scene.cpp
   src/instrument_scene.cpp
   src/simulated_metrics.cpp
+  src/basalt_metrics.cpp
+  src/basalt_http.cpp
   src/speedometer.cpp)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${X11_INCLUDE_DIR})
 target_link_libraries(${PROJECT_NAME} PRIVATE lvgl ${DEMO_LIBS} ${UI_LIB} ${BACKEND_LIBS} ${X11_SHAPE_LIBS})
@@ -227,6 +233,36 @@ add_custom_target(check_simulated_metrics
   DEPENDS simulated_metrics_tests
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
+
+add_executable(basalt_metrics_tests EXCLUDE_FROM_ALL
+  tests/basalt_metrics_test.cpp
+  src/basalt_metrics.cpp
+  src/basalt_http.cpp)
+target_include_directories(basalt_metrics_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(NOT WIN32)
+  target_link_libraries(basalt_metrics_tests PRIVATE m pthread)
+else()
+  target_link_libraries(basalt_metrics_tests PRIVATE winhttp)
+endif()
+
+add_custom_target(check_basalt_metrics
+  COMMAND $<TARGET_FILE:basalt_metrics_tests>
+  DEPENDS basalt_metrics_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+if(NOT WIN32)
+  add_executable(basalt_http_tests EXCLUDE_FROM_ALL
+    tests/basalt_http_test.cpp
+    src/basalt_http.cpp)
+  target_include_directories(basalt_http_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  target_link_libraries(basalt_http_tests PRIVATE pthread)
+  add_custom_target(check_basalt_http
+    COMMAND $<TARGET_FILE:basalt_http_tests>
+    DEPENDS basalt_http_tests
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    VERBATIM)
+endif()
 
 add_executable(speedometer_tests EXCLUDE_FROM_ALL
   tests/speedometer_test.cpp

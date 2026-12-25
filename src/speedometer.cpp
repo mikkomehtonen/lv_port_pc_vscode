@@ -200,15 +200,21 @@ void fill_polygon(uint16_t * pixels, const Point (&points)[Count],
 
 } /* namespace */
 
-SpeedometerMode::SpeedometerMode(MetricsProvider & provider) : provider_(provider) {}
+SpeedometerMode::SpeedometerMode(MetricsProvider & provider) : provider_(&provider) {}
 
 SpeedometerMode::~SpeedometerMode()
 {
     destroy();
 }
 
+void SpeedometerMode::set_metrics_provider(MetricsProvider & provider)
+{
+    if(!created_ && provider_ != nullptr) provider_ = &provider;
+}
+
 void SpeedometerMode::destroy()
 {
+    if(provider_ != nullptr) provider_->set_active(false);
     if(timer_ != nullptr) {
         lv_timer_delete(timer_);
         timer_ = nullptr;
@@ -292,6 +298,7 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     lv_obj_invalidate_area(image_, &full_area);
     last_timer_tick_ = lv_tick_get();
     lv_timer_ready(timer_);
+    if(provider_ != nullptr) provider_->set_active(true);
     return true;
 }
 
@@ -813,7 +820,8 @@ void SpeedometerMode::render_dynamic()
 
 void SpeedometerMode::advance()
 {
-    const MetricsSample sample = provider_.update(kTickSeconds);
+    const MetricsSample sample = provider_ != nullptr ? provider_->update(kTickSeconds)
+                                                       : MetricsSample{};
     if(startup_active_) update_startup();
     else target_ = sample;
     target_.decode_tok_s = finite_or_zero(target_.decode_tok_s);
