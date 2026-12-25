@@ -47,10 +47,10 @@ Point polar(float angle, float radius)
 lv_area_t clipped_area(float min_x, float min_y, float max_x, float max_y)
 {
     lv_area_t area;
-    area.x1 = std::max(0, static_cast<int32_t>(std::floor(min_x)));
-    area.y1 = std::max(0, static_cast<int32_t>(std::floor(min_y)));
-    area.x2 = std::min(359, static_cast<int32_t>(std::ceil(max_x)));
-    area.y2 = std::min(359, static_cast<int32_t>(std::ceil(max_y)));
+    area.x1 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(min_x)));
+    area.y1 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(min_y)));
+    area.x2 = std::min<int32_t>(359, static_cast<int32_t>(std::ceil(max_x)));
+    area.y2 = std::min<int32_t>(359, static_cast<int32_t>(std::ceil(max_y)));
     return area;
 }
 
@@ -558,9 +558,10 @@ void SpeedometerMode::render_peak()
 void SpeedometerMode::draw_numbers(int32_t decode_tenths, int32_t prefill_integer)
 {
     draw_instrument_decode_value(frame_, background_, static_cast<uint16_t>(
-        std::max(0, std::min(decode_tenths, static_cast<int32_t>(kDecodeMaximum * 10.0f)))));
+        std::clamp<int32_t>(decode_tenths, 0,
+                            static_cast<int32_t>(kDecodeMaximum * 10.0f))));
     draw_instrument_prefill_value(frame_, background_, static_cast<uint16_t>(
-        std::max(0, std::min(prefill_integer, static_cast<int32_t>(kPrefillMaximum)))));
+        std::clamp<int32_t>(prefill_integer, 0, static_cast<int32_t>(kPrefillMaximum))));
     drawn_decode_tenths_ = decode_tenths;
     drawn_prefill_value_ = prefill_integer;
 }
