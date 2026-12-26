@@ -3,6 +3,9 @@
 #include <cstring>
 
 #include "esphome/core/log.h"
+#include "esphome/core/hal.h"
+#include "esphome/components/light/light_state.h"
+#include "esphome/components/lvgl/lvgl_esphome.h"
 
 #include "app.h"
 #include "basalt_metrics.h"
@@ -22,6 +25,33 @@ winter::SnowGlobeMode snow_globe;
 winter::SpeedometerMode speedometer(*selected_metrics);
 bool started = false;
 bool configuration_valid = true;
+esphome::light::LightState * backlight = nullptr;
+esphome::lvgl::LvglComponent * lvgl_component = nullptr;
+float saved_backlight_brightness = 1.0f;
+
+void night_mode_changed(bool night_mode, void *)
+{
+    if(night_mode) {
+        if(backlight != nullptr) {
+            /* Save the target brightness, not a gamma-corrected intermediate
+             * value, so waking restores the selected level exactly once. */
+            float brightness = 0.0f;
+            backlight->remote_values.as_brightness(&brightness);
+            if(brightness > 0.0f) saved_backlight_brightness = brightness;
+            backlight->turn_off().set_transition_length(0).perform();
+        }
+        if(lvgl_component != nullptr) lvgl_component->set_paused(true, false);
+    }
+    else {
+        if(lvgl_component != nullptr) lvgl_component->set_paused(false, false);
+        if(backlight != nullptr) {
+            backlight->turn_on()
+                .set_brightness(saved_backlight_brightness)
+                .set_transition_length(0)
+                .perform();
+        }
+    }
+}
 
 } /* namespace */
 
@@ -72,6 +102,30 @@ extern "C" int radar360_configure_metrics(const char * provider, const char * ho
     return 1;
 }
 
+extern "C" void radar360_set_night_mode_handler(
+    esphome::light::LightState * backlight_state,
+    esphome::lvgl::LvglComponent * lvgl)
+{
+    backlight = backlight_state;
+    lvgl_component = lvgl;
+    application.set_night_mode_callback(night_mode_changed, nullptr);
+}
+
+extern "C" void radar360_button_press(void)
+{
+    if(started) application.button_press(esphome::millis());
+}
+
+extern "C" void radar360_button_release(void)
+{
+    if(started) application.button_release(esphome::millis());
+}
+
+extern "C" void radar360_update(void)
+{
+    if(started) application.update(esphome::millis());
+}
+
 void radar360_initialize(void)
 {
     if(started) return;
@@ -87,5 +141,5 @@ void radar360_initialize(void)
         return;
     }
     started = true;
-    ESP_LOGI(kTag, "Speedometer started; hold the button for the snow globe");
+    ESP_LOGI(kTag, "Radar 360 started; 1-3 s changes view, 3 s enters night mode");
 }

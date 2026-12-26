@@ -70,10 +70,17 @@ esphome:
                                        ${basalt_port}, ${basalt_poll_interval_ms},
                                        ${basalt_timeout_ms});
         - lambda: |-
+            radar360_set_night_mode_handler(backlight_light, radar_lvgl);
+        - lambda: |-
             radar360_initialize();
         - logger.log:
             format: Application initialization returned
             level: DEBUG
+  # This keeps the button state machine and night-mode wake-up alive while
+  # ESPHome's LVGL component is paused. Connectivity components still run.
+  on_loop:
+    - lambda: |-
+        radar360_update();
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -217,11 +224,8 @@ lvgl:
   # create the globe or instrument and the application owns the invisible input area.
   pages:
     - id: radar_page
-  # GPIO38 is active low with the board's external pull-up. ESPHome's native
-  # keypad turns its press into the same LVGL Enter events as the simulator
-  # keyboard; short press triggers the snowstorm and long press changes views.
-  keypads:
-    - enter: radar_button
+  # GPIO38 is read by the binary sensor below. Its raw press/release events
+  # feed the shared state machine directly, including while LVGL is paused.
 
 binary_sensor:
   - platform: gpio
@@ -230,6 +234,14 @@ binary_sensor:
       number: 38
       mode: INPUT
       inverted: true
+    filters:
+      - delayed_on_off: 20ms
+    on_press:
+      - lambda: |-
+          radar360_button_press();
+    on_release:
+      - lambda: |-
+          radar360_button_release();
 
 output:
   - platform: ledc
@@ -241,6 +253,9 @@ output:
 
 light:
   - platform: monochromatic
+    id: backlight_light
     name: Backlight
     output: backlight_pwm
     restore_mode: ALWAYS_ON
+    # Night-mode transitions must be instant, not the default 1 second fade.
+    default_transition_length: 0s

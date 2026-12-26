@@ -42,6 +42,11 @@ bool environment_u32(const char * name, std::uint32_t & value)
     return true;
 }
 
+void night_mode_changed(bool night_mode, void * context)
+{
+    hal_set_night_mode(static_cast<lv_display_t *>(context), night_mode);
+}
+
 bool configure_basalt(winter::BasaltMetricsProvider & provider)
 {
     winter::BasaltMetricsConfig config;
@@ -100,8 +105,12 @@ int main()
     const bool started = application.start(speedometer, snow_globe, UI_ROUND != 0);
     lv_unlock();
     if(!started) return 1;
+    application.set_night_mode_callback(night_mode_changed, display);
 
     while(true) {
+        lv_lock();
+        application.update(lv_tick_get());
+        lv_unlock();
         uint32_t idle_ms = lv_timer_handler();
         if(idle_ms == LV_NO_TIMER_READY) idle_ms = LV_DEF_REFR_PERIOD;
         hal_delay_ms(idle_ms);

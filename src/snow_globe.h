@@ -17,6 +17,7 @@ public:
     void destroy() override;
     void tick() override;
     void press() override;
+    void set_suspended(bool suspended) override;
 
 private:
     static constexpr int32_t kWidth = 360;
@@ -76,6 +77,7 @@ private:
     int32_t storm_remaining_ = 0;
     bool storm_was_active_ = false;
     bool created_ = false;
+    bool suspended_ = false;
 
     static void timer_callback(lv_timer_t * timer);
 

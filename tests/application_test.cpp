@@ -16,6 +16,7 @@ struct FakeMode final : winter::DisplayMode {
     void destroy() override { ++destroys; }
     void tick() override {}
     void press() override {}
+    void set_suspended(bool) override {}
 };
 
 void expect(bool condition, const char * message)

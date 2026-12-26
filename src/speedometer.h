@@ -36,6 +36,7 @@ public:
     void tick() override;
     /* Short presses are intentionally reserved for a future view action. */
     void press() override;
+    void set_suspended(bool suspended) override;
 
 private:
     static constexpr int32_t kWidth = 360;
@@ -86,6 +87,7 @@ private:
     int32_t startup_tick_ = 0;
     bool startup_active_ = true;
     bool created_ = false;
+    bool suspended_ = false;
     bool numeric_update_pending_ = false;
     uint32_t last_timer_tick_ = 0;
     float timer_remainder_ = 0.0f;

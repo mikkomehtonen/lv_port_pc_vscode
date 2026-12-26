@@ -298,6 +298,21 @@ add_custom_target(check_application
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 
+add_executable(button_tests EXCLUDE_FROM_ALL
+  tests/button_test.cpp
+  src/app.cpp)
+target_include_directories(button_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(button_tests PRIVATE lvgl)
+if(NOT WIN32)
+  target_link_libraries(button_tests PRIVATE m pthread)
+endif()
+
+add_custom_target(check_button
+  COMMAND $<TARGET_FILE:button_tests>
+  DEPENDS button_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
 add_executable(view_lifecycle_tests EXCLUDE_FROM_ALL
   tests/view_lifecycle_test.cpp
   src/app.cpp

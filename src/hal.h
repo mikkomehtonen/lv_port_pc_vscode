@@ -13,6 +13,7 @@ extern "C" {
 #endif
 
 #include <stddef.h>
+#include <stdbool.h>
 
 #include "lvgl/lvgl.h"
 
@@ -35,6 +36,10 @@ extern "C" {
  * @return          the created display
  */
 lv_display_t * hal_init(int32_t hor_res, int32_t ver_res);
+
+/* Turn the simulated backlight off and pause rendering/animation timers while
+ * night mode is active. Input timers remain available for the wake gesture. */
+void hal_set_night_mode(lv_display_t * disp, bool night_mode);
 
 /* Simulator main-loop timing only. ESPHome owns its own LVGL execution loop. */
 void hal_delay_ms(uint32_t ms);

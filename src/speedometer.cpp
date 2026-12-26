@@ -234,6 +234,7 @@ void SpeedometerMode::destroy()
     background_ = nullptr;
     frame_ = nullptr;
     created_ = false;
+    suspended_ = false;
 }
 
 bool SpeedometerMode::create(lv_obj_t * parent)
@@ -309,8 +310,9 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     const lv_area_t full_area{0, 0, kWidth - 1, kHeight - 1};
     lv_obj_invalidate_area(image_, &full_area);
     last_timer_tick_ = lv_tick_get();
-    lv_timer_ready(timer_);
-    if(provider_ != nullptr) provider_->set_active(true);
+    if(suspended_) lv_timer_pause(timer_);
+    else lv_timer_ready(timer_);
+    if(provider_ != nullptr && !suspended_) provider_->set_active(true);
     return true;
 }
 
@@ -939,16 +941,34 @@ void SpeedometerMode::render_frame()
     submit_dirty();
 }
 
+void SpeedometerMode::set_suspended(bool suspended)
+{
+    if(suspended_ == suspended) return;
+    suspended_ = suspended;
+    if(provider_ != nullptr && created_) provider_->set_active(!suspended);
+    if(timer_ == nullptr) return;
+    if(suspended_) {
+        lv_timer_pause(timer_);
+    }
+    else {
+        /* Do not catch up a night's worth of animation time on wake-up. */
+        last_timer_tick_ = lv_tick_get();
+        lv_timer_resume(timer_);
+        lv_timer_reset(timer_);
+        lv_timer_ready(timer_);
+    }
+}
+
 void SpeedometerMode::tick()
 {
-    if(!created_) return;
+    if(!created_ || suspended_) return;
     advance();
     render_frame();
 }
 
 void SpeedometerMode::advance_timer(uint32_t elapsed_ms)
 {
-    if(!created_ || elapsed_ms == 0) return;
+    if(!created_ || suspended_ || elapsed_ms == 0) return;
     /* Normal callbacks use the measured LVGL tick. The clamp only prevents a
      * pathological stall from causing an unbounded catch-up loop. */
     const uint32_t clamped_ms = std::min(elapsed_ms, kMaxTimerElapsedMs);

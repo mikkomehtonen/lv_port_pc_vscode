@@ -72,6 +72,7 @@ void SnowGlobeMode::destroy()
     background_ = nullptr;
     frame_ = nullptr;
     created_ = false;
+    suspended_ = false;
 }
 
 bool SnowGlobeMode::create(lv_obj_t * parent)
@@ -118,7 +119,8 @@ bool SnowGlobeMode::create(lv_obj_t * parent)
         return false;
     }
     created_ = true;
-    lv_timer_ready(timer_);
+    if(suspended_) lv_timer_pause(timer_);
+    else lv_timer_ready(timer_);
     return true;
 }
 
@@ -603,15 +605,29 @@ void SnowGlobeMode::composite_flakes()
     submit_dirty_areas();
 }
 
+void SnowGlobeMode::set_suspended(bool suspended)
+{
+    if(suspended_ == suspended) return;
+    suspended_ = suspended;
+    if(timer_ == nullptr) return;
+    if(suspended_) lv_timer_pause(timer_);
+    else {
+        lv_timer_resume(timer_);
+        lv_timer_reset(timer_);
+        lv_timer_ready(timer_);
+    }
+}
+
 void SnowGlobeMode::tick()
 {
-    if(!created_) return;
+    if(!created_ || suspended_) return;
     update_flakes();
     composite_flakes();
 }
 
 void SnowGlobeMode::press()
 {
+    if(suspended_) return;
     const bool new_storm = storm_remaining_ <= 0;
     if(new_storm) {
         storm_age_ = 0;

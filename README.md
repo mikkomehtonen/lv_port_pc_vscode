@@ -120,27 +120,31 @@ only takes effect together with `LV_USE_OS`.
 
 ## Application views
 
-The application opens on the LLM inference speedometer described below. A long
-press switches to the snow-globe view: a procedural Christmas scene with a cozy
-cabin, snowy pines, a night sky, and 64 independently moving snowflakes. The
-landscape fills the circular display and uses the physical bezel as its frame.
-A short mouse click, **Space**, or **Enter** starts a 10-second storm with up to
-640 snowflakes, bottom-up lift, and independent turbulent trajectories. The storm
-gradually settles back into gentle snowfall; repeated clicks prolong it. There
-are no visible controls or debug overlays.
+The application opens on the LLM inference speedometer described below. A
+medium-length press switches to the snow-globe view: a procedural Christmas scene
+with a cozy cabin, snowy pines, a night sky, and 64 independently moving
+snowflakes. The landscape fills the circular display and uses the physical
+bezel as its frame. A short mouse click, **Space**, or **Enter** starts a
+10-second storm with up to 640 snowflakes, bottom-up lift, and independent
+turbulent trajectories. The storm gradually settles back into gentle snowfall;
+repeated clicks prolong it. There are no visible controls or debug overlays.
 
 The animation timer targets 30 FPS (33 ms). Two RGB565 frame buffers and all snow
 state are allocated during initialization; the animation tick does not allocate.
 `platform_alloc()` places the large buffers in PSRAM on ESP32-S3 ports and uses
 the desktop heap in the simulator. The simulator forwards mouse, **Space**, and
-**Enter** input to the same display-mode action. ESPHome firmware maps the GPIO38
-short press to that action through its native LVGL keypad input.
+**Enter** input to the same button state machine used by ESPHome firmware's
+GPIO38 input.
 
-A **700 ms long press** (hold **Enter**, **Space**, the mouse button, or GPIO38)
-switches between the snow globe and the LLM inference speedometer. A short press
-in the snow globe still starts or extends its storm. Short presses in the
-speedometer are reserved for future use. Switching views destroys the inactive
-view's timer, image, and framebuffers before creating the other view.
+Release before **1 second** for the existing short-press action, or release after
+**1 second but before 3 seconds** to switch between views. Holding for **3 seconds**
+enters night mode immediately; pressing again wakes the display. Night mode
+turns off the backlight, pauses rendering, animations, and Basalt polling without
+deep sleep or disabling Wi-Fi, ESPHome API, or OTA. Entry and wake gestures are
+consumed so their releases do not trigger another action. A short press in the
+snow globe still starts or extends its storm. Short presses in the speedometer
+are reserved for future use. Switching views destroys the inactive view's timer,
+image, and framebuffers before creating the other view.
 
 The speedometer shows decode throughput on a damped analog needle (0–500 tok/s,
 one decimal) and prefill throughput on a segmented cyan outer arc (0–20,000

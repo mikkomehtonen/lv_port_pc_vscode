@@ -23,6 +23,52 @@ void hal_delay_ms(uint32_t ms)
 #endif
 }
 
+void hal_set_night_mode(lv_display_t * disp, bool night_mode)
+{
+    static float saved_brightness = 1.0f;
+    static bool simulator_night_mode = false;
+    if(simulator_night_mode == night_mode) return;
+    simulator_night_mode = night_mode;
+
+    lv_timer_t * refresh_timer = disp != NULL ? lv_display_get_refr_timer(disp) : NULL;
+    lv_timer_t * animation_timer = lv_anim_get_timer();
+    if(night_mode) {
+        if(refresh_timer != NULL) lv_timer_pause(refresh_timer);
+        if(animation_timer != NULL) lv_timer_pause(animation_timer);
+    }
+    else {
+        /* Reset both clocks so a long night does not become a large animation
+         * catch-up or an immediate stale refresh on wake-up. */
+        if(refresh_timer != NULL) {
+            lv_timer_resume(refresh_timer);
+            lv_timer_reset(refresh_timer);
+            lv_timer_ready(refresh_timer);
+        }
+        if(animation_timer != NULL) {
+            lv_timer_resume(animation_timer);
+            lv_timer_reset(animation_timer);
+        }
+    }
+
+#if LV_USE_SDL
+    if(disp != NULL) {
+        SDL_Window * window = lv_sdl_window_get_window(disp);
+        if(window != NULL) {
+            if(night_mode) {
+                const float brightness = SDL_GetWindowBrightness(window);
+                if(brightness > 0.0f) saved_brightness = brightness;
+                SDL_SetWindowBrightness(window, 0.0f);
+            }
+            else {
+                SDL_SetWindowBrightness(window, saved_brightness);
+            }
+        }
+    }
+#else
+    (void)disp;
+#endif
+}
+
 #if LV_USE_SDL && defined(HAS_X11_SHAPE)
 #include <SDL2/SDL_syswm.h>
 #include <X11/Xlib.h>

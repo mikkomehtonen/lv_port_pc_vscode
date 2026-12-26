@@ -116,6 +116,28 @@ void test_repeated_view_switching()
         }
     }
 
+    expect(application.switch_view(), "could not select speedometer for night-mode test");
+    const int ticks_before_night = speedometer.tick_count_;
+    const int updates_before_night = provider.updates;
+    application.button_press(1000);
+    application.update(4000);
+    expect(!provider.active && lv_timer_get_paused(speedometer.timer_),
+           "night mode did not suspend metrics and the view timer");
+    advance_timers();
+    expect(speedometer.tick_count_ == ticks_before_night &&
+               provider.updates == updates_before_night,
+           "night mode allowed animation or metrics work");
+    application.button_release(4001);
+
+    application.button_press(5000);
+    expect(provider.active && !lv_timer_get_paused(speedometer.timer_),
+           "wake-up did not resume metrics and the view timer");
+    application.button_release(5001);
+    expect(speedometer.created_ && !snow.created_, "wake-up release changed the view");
+    advance_timers();
+    expect(speedometer.tick_count_ > ticks_before_night && provider.updates > updates_before_night,
+           "view did not resume after wake-up");
+
     application.destroy();
     expect(!snow.created_ && !speedometer.created_, "destroy left a view active");
     expect(!provider.active, "destroy left the metrics provider active");

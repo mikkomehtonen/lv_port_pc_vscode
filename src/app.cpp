@@ -3,7 +3,8 @@
 namespace winter {
 namespace {
 
-constexpr uint16_t kLongPressMs = 700;
+constexpr uint32_t kShortPressLimitMs = 1000;
+constexpr uint32_t kNightPressMs = 3000;
 
 void set_round_screen(lv_obj_t * screen)
 {
@@ -59,13 +60,6 @@ bool Application::start(DisplayMode & first, DisplayMode & second, bool round_sc
         return false;
     }
 
-    /* Use the same deliberate long-press threshold for pointer and keypad
-     * input. LVGL suppresses the short click after a handled long press. */
-    for(lv_indev_t * indev = lv_indev_get_next(nullptr); indev != nullptr;
-        indev = lv_indev_get_next(indev)) {
-        lv_indev_set_long_press_time(indev, kLongPressMs);
-    }
-
     if(!mode_->create(screen_)) {
         destroy();
         return false;
@@ -83,8 +77,9 @@ bool Application::create_hit_area()
     hit_area_ = lv_obj_create(screen_);
     if(hit_area_ == nullptr) return false;
 
-    /* This invisible object gives mouse, keyboard, and the board button one
-     * common event path without adding visible UI chrome to either view. */
+    /* This invisible object gives pointer and keypad input one common event
+     * path without adding visible UI chrome to either view. The firmware feeds
+     * its GPIO button through button_press()/button_release() directly. */
     lv_obj_remove_style_all(hit_area_);
     lv_obj_set_pos(hit_area_, 0, 0);
     lv_obj_set_size(hit_area_, 360, 360);
@@ -94,8 +89,8 @@ bool Application::create_hit_area()
     lv_obj_set_style_outline_opa(hit_area_, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_clickable(hit_area_, true);
     lv_obj_set_scrollable(hit_area_, false);
-    if(lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_SHORT_CLICKED, this) == nullptr ||
-       lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_LONG_PRESSED, this) == nullptr) {
+    if(lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_PRESSED, this) == nullptr ||
+       lv_obj_add_event_cb(hit_area_, hit_callback, LV_EVENT_RELEASED, this) == nullptr) {
         lv_obj_delete(hit_area_);
         hit_area_ = nullptr;
         return false;
@@ -115,8 +110,8 @@ void Application::hit_callback(lv_event_t * event)
     if(self == nullptr) return;
 
     const lv_event_code_t code = lv_event_get_code(event);
-    if(code == LV_EVENT_LONG_PRESSED) self->switch_view();
-    else if(code == LV_EVENT_SHORT_CLICKED) self->press();
+    if(code == LV_EVENT_PRESSED) self->button_press(lv_tick_get());
+    else if(code == LV_EVENT_RELEASED) self->button_release(lv_tick_get());
 }
 
 void Application::screen_loaded_callback(lv_event_t * event)
@@ -146,6 +141,10 @@ void Application::destroy_impl(bool unregister_display_callbacks, bool unregiste
 {
     if(destroying_) return;
     destroying_ = true;
+
+    if(night_mode_) set_night_mode(false);
+    button_down_ = false;
+    night_gesture_ = false;
 
     if(unregister_display_callbacks && display_ != nullptr) {
         if(display_callback_registered_)
@@ -177,9 +176,69 @@ void Application::destroy_impl(bool unregister_display_callbacks, bool unregiste
     destroying_ = false;
 }
 
+void Application::button_press(uint32_t now_ms)
+{
+    if(mode_ == nullptr || button_down_) return;
+    button_down_ = true;
+    button_pressed_ms_ = now_ms;
+    night_gesture_ = false;
+    if(night_mode_) {
+        /* The wake-up press belongs only to waking the display. */
+        night_gesture_ = true;
+        set_night_mode(false);
+    }
+}
+
+void Application::button_release(uint32_t now_ms)
+{
+    if(!button_down_) return;
+    button_down_ = false;
+    if(night_gesture_ || night_mode_) {
+        night_gesture_ = false;
+        return;
+    }
+
+    const uint32_t held_ms = now_ms - button_pressed_ms_;
+    if(held_ms >= kNightPressMs) {
+        /* update() normally enters night mode while the button is held. This
+         * fallback also handles a release after a stalled main loop. */
+        night_gesture_ = true;
+        set_night_mode(true);
+        night_gesture_ = false;
+    }
+    else if(held_ms >= kShortPressLimitMs) {
+        switch_view();
+    }
+    else {
+        press();
+    }
+}
+
+void Application::update(uint32_t now_ms)
+{
+    if(mode_ == nullptr || !button_down_ || night_mode_ || night_gesture_) return;
+    if(now_ms - button_pressed_ms_ < kNightPressMs) return;
+
+    /* Keep the gesture consumed until its release, including when the user
+     * keeps holding after entering night mode. */
+    night_gesture_ = true;
+    set_night_mode(true);
+}
+
+void Application::set_night_mode(bool night_mode)
+{
+    if(night_mode_ == night_mode) return;
+    night_mode_ = night_mode;
+    if(mode_ != nullptr) mode_->set_suspended(night_mode);
+    if(night_mode_callback_ != nullptr)
+        night_mode_callback_(night_mode, night_mode_context_);
+    if(!night_mode && screen_ != nullptr && !destroying_) lv_obj_invalidate(screen_);
+}
+
 bool Application::switch_view()
 {
-    if(mode_ == nullptr || first_ == nullptr || second_ == nullptr || screen_ == nullptr) return false;
+    if(night_mode_ || mode_ == nullptr || first_ == nullptr || second_ == nullptr || screen_ == nullptr)
+        return false;
 
     DisplayMode * next = mode_ == first_ ? second_ : first_;
     DisplayMode * previous = mode_;
@@ -198,7 +257,7 @@ bool Application::switch_view()
 
 void Application::press()
 {
-    if(mode_ != nullptr) mode_->press();
+    if(!night_mode_ && mode_ != nullptr) mode_->press();
 }
 
 } /* namespace winter */
