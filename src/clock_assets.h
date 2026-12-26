@@ -15,8 +15,23 @@ constexpr std::size_t kClockBackgroundBytes =
 extern const uint8_t kClockBackground[kClockBackgroundBytes];
 extern const uint32_t kClockSpritePixels[];
 extern const std::size_t kClockSpritePixelCount;
+/* Overlay pixels reference packed 0xAARRGGBB color/alpha operations. Replaying
+ * the operations, rather than storing a dial-blended final color, preserves
+ * translucency over moving gears and the balance wheel. */
 extern const ClockOverlayPixel kClockOverlayPixels[];
 extern const std::size_t kClockOverlayCount;
+extern const uint32_t kClockOverlayOperations[];
+extern const std::size_t kClockOverlayOperationCount;
+
+/* A cyclic strip of sparse 4x4-tile deltas between the 180 procedural gear
+ * poses. Block N transforms pose N-1 into pose N (block 0 closes the loop).
+ * Each tile stores a 16-bit change mask followed by 11-bit palette indices,
+ * packed into 16-bit words. Offsets are word offsets into kClockGearDeltaData. */
+extern const uint32_t kClockGearFrameOffsets[kClockGearAnimationFrames + 1];
+extern const uint16_t kClockGearDeltaData[];
+extern const std::size_t kClockGearDeltaWordCount;
+extern const uint16_t kClockGearDeltaPalette[];
+extern const std::size_t kClockGearDeltaPaletteCount;
 
 } /* namespace winter */
 

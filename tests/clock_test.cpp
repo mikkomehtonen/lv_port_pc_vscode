@@ -67,8 +67,7 @@ void flush_cb(lv_display_t * display, const lv_area_t * area, uint8_t * data)
                     uint16_t swapped = 0;
                     const int32_t source = (y - area->y1) * area_width + (x - area->x1);
                     std::memcpy(&swapped, data + source * 2, sizeof(swapped));
-                    if(swap_rgb565_test(swapped) !=
-                       swapped_observation->background_[y * 360 + x])
+                    if(swapped != swapped_observation->frame_[y * 360 + x])
                         swapped_flush_valid = false;
                 }
             }
@@ -127,17 +126,19 @@ uint64_t frame_hash(const winter::ClockMode & clock)
     return pixels_hash(clock.frame_, clock.kWidth * clock.kHeight);
 }
 
-std::vector<uint32_t> reference_gear_angles(const winter::ClockMode & clock)
+std::vector<uint32_t> reference_gear_angles_for_frame(uint32_t frame)
 {
     /* Golden meshing phases for the fixed gear layout. These are deliberately
-     * independent of ClockMode::gear_offsets_ and gear_angles_. */
+     * independent of ClockMode::gear_offsets_. */
     static constexpr uint32_t offsets[winter::kClockGearCount] = {
         0, 49046, 38124, 16622, 42388, 64374, 0, 29443};
+    const uint32_t movement = frame * winter::kClockFullTurn /
+                              winter::kClockGearAnimationFrames;
     std::vector<uint32_t> angles(winter::kClockGearCount);
     for(int32_t i = 0; i < winter::kClockGearCount; ++i) {
         const winter::ClockGearSpec & spec = winter::kClockGearSpecs[i];
         if(spec.parent < 0) {
-            angles[i] = i == 6 ? (clock.movement_angle_ * 3u) / 4u : clock.movement_angle_;
+            angles[i] = i == 6 ? (movement * 3u) / 4u : movement;
             continue;
         }
         const winter::ClockGearSpec & parent = winter::kClockGearSpecs[spec.parent];
@@ -147,8 +148,14 @@ std::vector<uint32_t> reference_gear_angles(const winter::ClockMode & clock)
     return angles;
 }
 
-std::vector<uint16_t> reference_frame(const winter::ClockMode & clock,
-                                      const uint32_t * gear_angles)
+std::vector<uint32_t> reference_gear_angles(const winter::ClockMode & clock)
+{
+    const uint32_t frame = (clock.movement_step_ / 2) % winter::kClockGearAnimationFrames;
+    return reference_gear_angles_for_frame(frame);
+}
+
+std::vector<uint16_t> reference_mechanism_frame(const winter::ClockMode & clock,
+                                                const uint32_t * gear_angles)
 {
     std::vector<uint16_t> expected(clock.kWidth * clock.kHeight);
     std::memcpy(expected.data(), winter::kClockBackground, clock.kFrameBytes);
@@ -157,13 +164,17 @@ std::vector<uint16_t> reference_frame(const winter::ClockMode & clock,
         winter::clock_draw_sprite(expected.data(), clock.gears_[i], spec.x, spec.y,
                                   gear_angles[i], clock.sine_);
     }
+    return expected;
+}
+
+std::vector<uint16_t> reference_frame(const winter::ClockMode & clock,
+                                      const uint32_t * gear_angles)
+{
+    std::vector<uint16_t> expected = reference_mechanism_frame(clock, gear_angles);
     winter::clock_draw_sprite(expected.data(), clock.balance_sprite_,
                               winter::kClockBalanceX, winter::kClockBalanceY,
                               clock.balance_angle_, clock.sine_);
-    for(std::size_t i = 0; i < clock.overlay_count_; ++i) {
-        const winter::ClockOverlayPixel & pixel = clock.overlay_pixels_[i];
-        expected[pixel.y * clock.kWidth + pixel.x] = pixel.color;
-    }
+    winter::draw_clock_overlays(expected.data());
     const winter::ClockHand hands[] = {
         winter::ClockHand::Hour, winter::ClockHand::Minute, winter::ClockHand::Second};
     const uint32_t angles[] = {clock.hand_angles_.hour,
@@ -179,7 +190,8 @@ void expect_reference_frame(const winter::ClockMode & clock, const uint32_t * ge
                             const char * message)
 {
     const std::vector<uint16_t> expected = reference_frame(clock, gear_angles);
-    expect(std::equal(expected.begin(), expected.end(), clock.background_), message);
+    const std::vector<uint16_t> mechanism = reference_mechanism_frame(clock, gear_angles);
+    expect(std::equal(mechanism.begin(), mechanism.end(), clock.background_), message);
     expect(std::equal(expected.begin(), expected.end(), clock.frame_), message);
     expect(clock.rendered_hand_angles_.hour == clock.hand_angles_.hour &&
            clock.rendered_hand_angles_.minute == clock.hand_angles_.minute &&
@@ -190,6 +202,16 @@ void expect_reference_frame(const winter::ClockMode & clock, const uint32_t * ge
     for(int32_t i = 0; i < winter::kClockGearCount; ++i) {
         expect(clock.rendered_gear_angles_[i] == gear_angles[i],
                "rendered gear angle did not follow the independent reference");
+    }
+}
+
+void expect_swapped_reference_frame(const winter::ClockMode & clock,
+                                    const uint32_t * gear_angles)
+{
+    const std::vector<uint16_t> expected = reference_frame(clock, gear_angles);
+    for(int32_t i = 0; i < clock.kWidth * clock.kHeight; ++i) {
+        expect(clock.frame_[i] == swap_rgb565_test(expected[i]),
+               "swapped diagnostic frame differs from the procedural reference");
     }
 }
 
@@ -248,17 +270,26 @@ void test_hand_angles()
            "hour hand is not synchronized at three");
 
     const auto sample = ClockMode::calculate_hand_angles(10, 30, 15000);
-    expect(sample.second == 16384, "fractional second hand does not sweep at 90 degrees");
+    expect(sample.second == 16384, "second hand is not at 90 degrees");
+    const uint32_t continuous_second = 15000u * winter::kClockFullTurn / 60000u;
     const uint32_t expected_minute =
-        (30u * winter::kClockFullTurn + sample.second) / 60u;
+        (30u * winter::kClockFullTurn + continuous_second) / 60u;
     const uint32_t expected_hour =
         (10u * winter::kClockFullTurn + expected_minute) / 12u;
     expect(sample.minute == expected_minute && sample.hour == expected_hour,
            "minute and hour hands are not continuously synchronized");
 
     const auto later = ClockMode::calculate_hand_angles(10, 30, 15500);
-    expect(later.second > sample.second && later.minute > sample.minute &&
-           later.hour > sample.hour, "hands did not advance together");
+    expect(later.second == sample.second,
+           "second hand swept instead of waiting for the next one-second step");
+    expect(later.minute > sample.minute && later.hour > sample.hour,
+           "minute and hour hands lost their fractional-second motion");
+
+    const auto next = ClockMode::calculate_hand_angles(10, 30, 16000);
+    expect(next.second - sample.second == winter::kClockFullTurn / 60u,
+           "second hand did not advance by one discrete second");
+    expect(next.minute >= later.minute && next.hour >= later.hour,
+           "minute and hour hands moved backwards at a second boundary");
 }
 
 void test_hand_golden_pixels()
@@ -292,6 +323,20 @@ void test_hand_golden_pixels()
                    "hand golden pixels changed");
         }
     }
+}
+
+void test_overlay_operation_cache()
+{
+    std::vector<uint16_t> procedural(winter::kClockWidth * winter::kClockHeight);
+    for(std::size_t i = 0; i < procedural.size(); ++i)
+        procedural[i] = static_cast<uint16_t>((i * 40503u + 17u) & 0xffffu);
+    std::vector<uint16_t> cached = procedural;
+    winter::draw_clock_overlays(procedural.data());
+    winter::clock_blit_overlays(cached.data(), winter::kClockOverlayPixels,
+                                winter::kClockOverlayCount,
+                                winter::kClockOverlayOperations);
+    expect(std::equal(procedural.begin(), procedural.end(), cached.begin()),
+           "cached overlay operations differ from procedural compositing");
 }
 
 void test_sprite_damage()
@@ -350,6 +395,42 @@ void test_gear_ratios()
            "equal-tooth meshing gears do not rotate in opposite directions");
 }
 
+void test_animation_timing()
+{
+    using winter::ClockMode;
+
+    /* Isolate the timer from composition: identical elapsed time must produce
+     * the same mechanism and balance phase at different callback rates. */
+    ClockMode five_fps;
+    five_fps.created_ = true;
+    for(int32_t i = 0; i < 15; ++i) five_fps.advance_timer(200);
+    ClockMode thirty_fps;
+    thirty_fps.created_ = true;
+    for(int32_t i = 0; i < 90; ++i) thirty_fps.advance_timer(i % 3 == 0 ? 34 : 33);
+    const uint32_t expected_steps = 3000000u / ClockMode::kAnimationStepUs;
+    expect(five_fps.tick_count_ == expected_steps &&
+           thirty_fps.tick_count_ == expected_steps &&
+           five_fps.movement_step_ == thirty_fps.movement_step_ &&
+           five_fps.balance_phase_ == thirty_fps.balance_phase_,
+           "animation phase depends on timer callback batching");
+
+    /* Sample one second at 5 FPS. The old 2 Hz motion reverses between these
+     * samples; the new motion has one positive and one negative lobe. */
+    ClockMode balance;
+    balance.created_ = true;
+    balance.initialize_sine();
+    int32_t samples[6]{};
+    for(int32_t i = 0; i < 6; ++i) {
+        if(i != 0) balance.advance_timer(200);
+        balance.compute_balance_angle();
+        samples[i] = balance.balance_angle_;
+    }
+    expect(samples[1] > 0 && samples[2] > 0 && samples[3] < 0 && samples[4] < 0,
+           "balance wheel does not complete one slow back-and-forth cycle");
+    expect(std::abs(samples[5]) < 100,
+           "balance wheel did not return to its starting pose after one second");
+}
+
 void test_render_and_suspension()
 {
     lv_init();
@@ -369,9 +450,9 @@ void test_render_and_suspension()
            clock.balance_sprite_.pixels != nullptr,
            "clock resources were not allocated");
     expect(clock.overlay_count_ > 0, "fixed mechanical details were not cached");
-    expect(std::equal(clock.frame_, clock.frame_ + clock.kWidth * clock.kHeight,
-                      clock.background_),
-           "display frame does not match the composed clock frame");
+    const std::vector<uint32_t> initial_gear_angles = reference_gear_angles(clock);
+    expect_reference_frame(clock, initial_gear_angles.data(),
+                           "display frame does not match the composed clock frame");
     expect(timer_count(&clock) == 1, "clock timer was not registered exactly once");
 
     const uint32_t ticks_before = clock.tick_count_;
@@ -380,9 +461,9 @@ void test_render_and_suspension()
     expect(clock.tick_count_ > ticks_before && clock.movement_angle_ != movement_before,
            "visible clock mechanism did not animate");
     const uint64_t animated_hash = frame_hash(clock);
-    expect(std::equal(clock.frame_, clock.frame_ + clock.kWidth * clock.kHeight,
-                      clock.background_),
-           "dirty-pixel update left the display frame out of sync");
+    const std::vector<uint32_t> animated_gear_angles = reference_gear_angles(clock);
+    expect_reference_frame(clock, animated_gear_angles.data(),
+                           "dirty-pixel update left the display frame out of sync");
 
     clock.set_suspended(true);
     expect(clock.performance_.rendered_frames == 0,
@@ -432,14 +513,38 @@ void test_localized_rendering()
     lv_timer_handler();
     reset_flush_observation();
     const uint64_t presented_before = clock.performance_.presented_frames;
+
+    /* Move the mechanical layer without changing any hand angle. The cached
+     * bounds must remain unchanged, and the hands must still be composited
+     * over the newly moved gears. */
+    lv_area_t cached_hand_areas[3];
+    std::copy_n(clock.rendered_hand_areas_, 3, cached_hand_areas);
+    const winter::ClockHandAngles cached_hand_angles = clock.rendered_hand_angles_;
+    clock.movement_step_ = (clock.movement_step_ + 2) % winter::kClockGearAnimationTicks;
+    clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
+                            winter::kClockGearAnimationTicks;
+    clock.hand_angles_ = cached_hand_angles;
+    clock.compose_local_frame(clock.default_gear_delta_source());
+    for(int32_t i = 0; i < 3; ++i) {
+        const lv_area_t & cached = cached_hand_areas[i];
+        const lv_area_t & current = clock.rendered_hand_areas_[i];
+        expect(cached.x1 == current.x1 && cached.y1 == current.y1 &&
+               cached.x2 == current.x2 && cached.y2 == current.y2,
+               "unchanged hands had their geometry recalculated");
+    }
+    const std::vector<uint32_t> cached_gear_angles = reference_gear_angles(clock);
+    expect_reference_frame(clock, cached_gear_angles.data(),
+                           "unchanged hands were not composited over moved gears");
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(!clock.frame_pending_, "cached-hand redraw remained pending");
+
     std::vector<uint32_t> expected_gear_angles = reference_gear_angles(clock);
     for(int32_t i = 0; i < 180; ++i) {
         std::vector<uint16_t> previous(clock.frame_, clock.frame_ + clock.kWidth * clock.kHeight);
         std::fill_n(flushed_pixels, 360 * 360, 0);
         clock.tick();
-        if(clock.tick_count_ % clock.kGearUpdateInterval == 0) {
-            expected_gear_angles = reference_gear_angles(clock);
-        }
+        expected_gear_angles = reference_gear_angles(clock);
         expect_reference_frame(clock, expected_gear_angles.data(),
                                "localized redraw differs from a full reference render");
         lv_tick_inc(34);
@@ -463,6 +568,9 @@ void test_localized_rendering()
     expect(clock.performance_.changed_pixels > 0 && clock.performance_.dirty_pixels > 0 &&
                clock.performance_.dirty_rectangles > 0,
            "render diagnostics did not collect damage samples");
+    expect(clock.performance_.refresh_count != 0 &&
+               clock.performance_.dirty_rectangles <= clock.performance_.refresh_count * 16,
+           "dirty rectangle merging did not bound the invalidation count");
 
     /* Additional ticks must not queue more invalidation areas while LVGL still
      * owns the previous frame's areas. */
@@ -546,6 +654,334 @@ void test_localized_rendering()
     lv_deinit();
 }
 
+void test_diagnostic_before_first_frame()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "pre-frame diagnostic display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565_SWAPPED);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    clock.movement_step_ = 200;
+    clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
+                            winter::kClockGearAnimationTicks;
+    clock.set_diagnostic_mode(winter::ClockMode::DiagnosticMode::RefreshOnly);
+    swapped_observation = &clock;
+    swapped_flush_valid = true;
+    expect(clock.create(lv_screen_active()), "pre-frame diagnostic clock creation failed");
+    expect(clock.frame_valid_ && clock.rendered_gear_frame_ == 100,
+           "RefreshOnly invalidated an uninitialized or incorrectly phased frame");
+    lv_timer_pause(clock.timer_);
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(!clock.frame_pending_ && swapped_flush_valid,
+           "initial RefreshOnly frame was not valid swapped RGB565");
+    const std::vector<uint32_t> angles = reference_gear_angles_for_frame(100);
+    expect_swapped_reference_frame(clock, angles.data());
+
+    const uint64_t hash = frame_hash(clock);
+    const uint64_t full_before = clock.performance_.full_invalidations;
+    clock.render_frame();
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(!clock.frame_pending_ &&
+               clock.performance_.full_invalidations > full_before &&
+               frame_hash(clock) == hash,
+           "RefreshOnly composed instead of isolating a valid refresh");
+    swapped_observation = nullptr;
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+void test_diagnostic_modes()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "diagnostic display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    expect(clock.create(lv_screen_active()), "diagnostic clock creation failed");
+    lv_timer_pause(clock.timer_);
+    lv_tick_inc(34);
+    lv_timer_handler();
+    const auto settle = [&clock]() {
+        lv_tick_inc(34);
+        lv_timer_handler();
+        expect(!clock.frame_pending_, "diagnostic frame remained pending");
+    };
+    settle();
+
+    clock.set_diagnostic_mode(winter::ClockMode::DiagnosticMode::HandsOnly);
+    clock.render_frame();
+    settle();
+    const int32_t frozen_gear = clock.rendered_gear_frame_;
+    const int32_t frozen_balance = clock.rendered_balance_angle_;
+    const uint64_t hands_frames = clock.performance_.rendered_frames;
+    for(int32_t i = 0; i < 6; ++i) {
+        clock.tick();
+        settle();
+    }
+    expect(clock.rendered_gear_frame_ == frozen_gear &&
+               clock.rendered_balance_angle_ == frozen_balance,
+           "hands-only diagnostic advanced the gear or balance layer");
+    expect(clock.performance_.rendered_frames > hands_frames,
+           "hands-only diagnostic did not render moving hands");
+
+    clock.set_diagnostic_mode(winter::ClockMode::DiagnosticMode::GearsOnly);
+    clock.render_frame();
+    settle();
+    const winter::ClockHandAngles frozen_hands = clock.rendered_hand_angles_;
+    const int32_t gear_balance = clock.rendered_balance_angle_;
+    const int32_t gear_before = clock.rendered_gear_frame_;
+    for(int32_t i = 0; i < 6; ++i) {
+        clock.tick();
+        settle();
+    }
+    expect(clock.rendered_hand_angles_.hour == frozen_hands.hour &&
+               clock.rendered_hand_angles_.minute == frozen_hands.minute &&
+               clock.rendered_hand_angles_.second == frozen_hands.second &&
+               clock.rendered_balance_angle_ == gear_balance,
+           "gears-only diagnostic advanced the hand or balance layer");
+    expect(clock.rendered_gear_frame_ != gear_before,
+           "gears-only diagnostic did not advance the gear layer");
+
+    clock.set_diagnostic_mode(winter::ClockMode::DiagnosticMode::StaticOnly);
+    clock.render_frame();
+    settle();
+    const uint64_t static_hash = frame_hash(clock);
+    const uint64_t static_frames = clock.performance_.rendered_frames;
+    for(int32_t i = 0; i < 4; ++i) clock.tick();
+    expect(clock.performance_.rendered_frames == static_frames &&
+               frame_hash(clock) == static_hash,
+           "static-only diagnostic kept rendering or changed the image");
+
+    clock.set_diagnostic_mode(winter::ClockMode::DiagnosticMode::RefreshOnly);
+    const uint64_t full_before = clock.performance_.full_invalidations;
+    clock.render_frame();
+    settle();
+    expect(clock.performance_.full_invalidations > full_before &&
+               frame_hash(clock) == static_hash,
+           "refresh-only diagnostic composed instead of isolating refresh work");
+
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+void test_diagnostic_recreate()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "recreated diagnostic display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    expect(clock.create(lv_screen_active()), "initial recreate-test clock creation failed");
+    lv_timer_pause(clock.timer_);
+    lv_tick_inc(34);
+    lv_timer_handler();
+    const auto settle = [&clock]() {
+        lv_tick_inc(34);
+        lv_timer_handler();
+        expect(!clock.frame_pending_, "recreated diagnostic frame remained pending");
+    };
+    settle();
+
+    const winter::ClockMode::DiagnosticMode modes[] = {
+        winter::ClockMode::DiagnosticMode::HandsOnly,
+        winter::ClockMode::DiagnosticMode::StaticOnly};
+    for(winter::ClockMode::DiagnosticMode mode : modes) {
+        clock.movement_step_ = 200;
+        clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
+                                winter::kClockGearAnimationTicks;
+        clock.set_diagnostic_mode(mode);
+        clock.destroy();
+        expect(clock.rendered_gear_frame_ == -1,
+               "destroy retained a rendered gear pose sentinel");
+        expect(clock.create(lv_screen_active()), "diagnostic clock recreation failed");
+        lv_timer_pause(clock.timer_);
+        settle();
+        expect(clock.rendered_gear_frame_ == 100,
+               "recreated diagnostic mode did not seed the preserved gear phase");
+        const std::vector<uint32_t> angles = reference_gear_angles_for_frame(100);
+        expect_reference_frame(clock, angles.data(),
+                               "recreated diagnostic frame differs from the reference");
+        clock.tick();
+        settle();
+        expect(clock.rendered_gear_frame_ == 100,
+               "recreated diagnostic mode advanced its frozen gear layer");
+    }
+
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+void test_gear_phase_cycle()
+{
+    winter::ClockMode clock;
+    for(uint32_t step = 0; step < winter::kClockGearAnimationTicks; ++step) {
+        clock.movement_step_ = step;
+        const uint32_t expected = (step / 2) % winter::kClockGearAnimationFrames;
+        expect(clock.target_gear_frame() == expected,
+               "gear pose selection does not follow the exact animation step");
+    }
+}
+
+void test_skipped_gear_poses()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "skipped-pose display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    expect(clock.create(lv_screen_active()), "skipped-pose clock creation failed");
+    lv_timer_pause(clock.timer_);
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(!clock.frame_pending_, "initial skipped-pose frame remained pending");
+
+    /* Jump forwards, backwards through the cyclic strip, and across its wrap.
+     * Every intermediate generated delta must be applied before the final
+     * procedural reference is compared. */
+    const uint32_t targets[] = {1, 7, 7, 179, 0, 42, 43, 179, 3};
+    for(uint32_t target : targets) {
+        clock.movement_step_ = (target * 2) % winter::kClockGearAnimationTicks;
+        clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
+                                winter::kClockGearAnimationTicks;
+        clock.render_frame();
+        expect(!clock.force_redraw_, "a skipped gear pose requested a full redraw");
+        const std::vector<uint32_t> angles = reference_gear_angles_for_frame(target);
+        expect_reference_frame(clock, angles.data(),
+                               "skipped gear poses differ from the procedural reference");
+        lv_tick_inc(34);
+        lv_timer_handler();
+        expect(!clock.frame_pending_, "skipped-pose invalidation remained pending");
+    }
+
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+void test_malformed_gear_delta_fallback()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "malformed-delta display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    expect(clock.create(lv_screen_active()), "malformed-delta clock creation failed");
+    lv_timer_pause(clock.timer_);
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(!clock.frame_pending_, "initial malformed-delta frame remained pending");
+
+    /* Truncate a real block after several tiles. The decoder must reject it,
+     * request a procedural redraw, and recover on the following render. */
+    std::vector<uint32_t> offsets(winter::kClockGearFrameOffsets,
+                                  winter::kClockGearFrameOffsets +
+                                      winter::kClockGearAnimationFrames + 1);
+    const uint32_t truncated_word_count = 32;
+    const uint32_t original_first = offsets[1];
+    expect(original_first + truncated_word_count < offsets[2],
+           "malformed-delta test block is too short to truncate");
+    std::vector<uint16_t> truncated(
+        winter::kClockGearDeltaData + original_first,
+        winter::kClockGearDeltaData + original_first + truncated_word_count);
+    offsets[1] = 0;
+    offsets[2] = truncated_word_count;
+    const winter::ClockMode::GearDeltaSource malformed{
+        offsets.data(), truncated.data(), truncated.size(),
+        winter::kClockGearDeltaPalette, winter::kClockGearDeltaPaletteCount};
+    clock.movement_step_ = 2;
+    clock.compose_local_frame(malformed);
+    expect(clock.force_redraw_, "truncated gear delta did not request a redraw");
+    expect(!clock.frame_pending_, "truncated gear delta queued a partial invalidation");
+
+    clock.render_frame();
+    expect(!clock.force_redraw_, "procedural recovery did not clear the redraw request");
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(!clock.frame_pending_, "procedural recovery invalidation remained pending");
+    const std::vector<uint32_t> angles = reference_gear_angles_for_frame(1);
+    expect_reference_frame(clock, angles.data(),
+                           "procedural recovery did not restore the reference frame");
+
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+void test_gear_delta_assets()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "gear delta display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    expect(clock.create(lv_screen_active()), "gear delta clock creation failed");
+    lv_timer_pause(clock.timer_);
+    expect(winter::kClockGearDeltaPaletteCount <= 2048,
+           "gear delta palette exceeds its packed index range");
+    for(uint32_t i = 0; i < winter::kClockGearAnimationFrames; ++i) {
+        expect(winter::kClockGearFrameOffsets[i] < winter::kClockGearFrameOffsets[i + 1] &&
+                   winter::kClockGearFrameOffsets[i + 1] <= winter::kClockGearDeltaWordCount,
+               "gear delta frame offsets are not monotonic");
+    }
+    expect(winter::kClockGearFrameOffsets[winter::kClockGearAnimationFrames] ==
+               winter::kClockGearDeltaWordCount,
+           "gear delta final offset does not match the asset size");
+
+    /* Start at pose zero and decode every transition, including the wrap from
+     * pose 179 back to pose zero. Each result is compared with a fresh
+     * procedural render rather than with another decoded frame. */
+    for(uint32_t step = 1; step <= winter::kClockGearAnimationFrames; ++step) {
+        const uint32_t target = step % winter::kClockGearAnimationFrames;
+        clock.reset_dirty();
+        expect(clock.apply_gear_delta(target), "generated gear delta could not be decoded");
+        clock.rendered_gear_frame_ = static_cast<int32_t>(target);
+        const std::vector<uint32_t> angles = reference_gear_angles_for_frame(target);
+        const std::vector<uint16_t> expected =
+            reference_mechanism_frame(clock, angles.data());
+        expect(std::equal(expected.begin(), expected.end(), clock.background_),
+               "generated gear delta differs from the procedural reference");
+    }
+
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
 void test_swapped_rgb565()
 {
     lv_init();
@@ -574,8 +1010,11 @@ void test_swapped_rgb565()
         lv_tick_inc(34);
         lv_timer_handler();
         expect(swapped_flush_valid, "swapped localized flush has incorrect pixel bytes");
+        const std::vector<uint32_t> gear_angles = reference_gear_angles(clock);
+        const std::vector<uint16_t> expected =
+            reference_frame(clock, gear_angles.data());
         for(int32_t i = 0; i < clock.kWidth * clock.kHeight; ++i) {
-            expect(clock.frame_[i] == swap_rgb565_test(clock.background_[i]),
+            expect(clock.frame_[i] == swap_rgb565_test(expected[i]),
                    "swapped display buffer differs from the native composition buffer");
         }
     }
@@ -621,10 +1060,19 @@ int main()
     try {
         test_hand_angles();
         test_hand_golden_pixels();
+        test_overlay_operation_cache();
         test_sprite_damage();
         test_gear_ratios();
+        test_animation_timing();
         test_render_and_suspension();
         test_localized_rendering();
+        test_gear_phase_cycle();
+        test_skipped_gear_poses();
+        test_diagnostic_before_first_frame();
+        test_diagnostic_modes();
+        test_diagnostic_recreate();
+        test_malformed_gear_delta_fallback();
+        test_gear_delta_assets();
         test_swapped_rgb565();
         test_inactive_clock();
         std::cout << "clock tests passed\n";

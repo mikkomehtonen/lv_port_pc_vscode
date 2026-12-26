@@ -32,6 +32,48 @@ Color adjust(Color value, int amount)
     return rgb(value.r + amount, value.g + amount, value.b + amount);
 }
 
+uint16_t swap_clock_rgb565(uint16_t value)
+{
+    return static_cast<uint16_t>((value >> 8) | (value << 8));
+}
+
+void write_clock_pixel(uint16_t * frame, int32_t x, int32_t y, uint16_t color,
+                       const ClockFrameOutput * output)
+{
+    uint16_t next = color;
+    if(output != nullptr && output->swapped) next = swap_clock_rgb565(next);
+    uint16_t * pixel = &frame[y * kClockWidth + x];
+    if(*pixel == next) return;
+    if(output != nullptr) {
+        if(output->changed_tiles != nullptr) {
+            output->changed_tiles[(y / kClockDamageCellSize) * kClockDamageColumns +
+                                  x / kClockDamageCellSize] = 1;
+        }
+        if(output->changed_pixels != nullptr) ++*output->changed_pixels;
+    }
+    *pixel = next;
+}
+
+void blend_clock_pixel(uint16_t * frame, int32_t x, int32_t y, Color tint, int alpha,
+                       const ClockFrameOutput * output)
+{
+    if(output != nullptr && output->overlay_recorder != nullptr && alpha > 0) {
+        const uint32_t rgba = (static_cast<uint32_t>(alpha) << 24) |
+                              (static_cast<uint32_t>(tint.r) << 16) |
+                              (static_cast<uint32_t>(tint.g) << 8) |
+                              static_cast<uint32_t>(tint.b);
+        output->overlay_recorder(x, y, rgba, output->overlay_recorder_user_data);
+    }
+    uint16_t * pixel = &frame[y * kClockWidth + x];
+    if(output == nullptr) {
+        blend_pixel(pixel, tint, static_cast<uint8_t>(alpha));
+        return;
+    }
+    uint16_t native = output->swapped ? swap_clock_rgb565(*pixel) : *pixel;
+    blend_pixel(&native, tint, static_cast<uint8_t>(alpha));
+    write_clock_pixel(frame, x, y, native, output);
+}
+
 template<typename T>
 Color mix(Color a, Color b, T amount)
 {
@@ -92,8 +134,9 @@ lv_area_t clipped_area(double min_x, double min_y, double max_x, double max_y)
 template<typename T>
 class BasicCanvas {
 public:
-    explicit BasicCanvas(uint16_t * pixels, const uint8_t * damage_mask = nullptr)
-        : pixels_(pixels), damage_mask_(damage_mask) {}
+    explicit BasicCanvas(uint16_t * pixels, const uint8_t * damage_mask = nullptr,
+                         ClockFrameOutput * output = nullptr)
+        : pixels_(pixels), damage_mask_(damage_mask), output_(output) {}
 
     void blend(int x, int y, Color tint, int alpha = 255)
     {
@@ -106,7 +149,7 @@ public:
         const T dy = static_cast<T>(y) + T(0.5) - static_cast<T>(kClockCenterY);
         if(dx * dx + dy * dy > T(180.0) * T(180.0)) return;
         alpha = std::min(255, alpha);
-        blend_pixel(&pixels_[y * kClockWidth + x], tint, static_cast<uint8_t>(alpha));
+        blend_clock_pixel(pixels_, x, y, tint, alpha, output_);
     }
 
     void circle(T cx, T cy, T radius, Color tint, int alpha = 255)
@@ -263,6 +306,7 @@ public:
 private:
     uint16_t * pixels_;
     const uint8_t * damage_mask_;
+    ClockFrameOutput * output_;
 };
 
 using Canvas = BasicCanvas<double>;
@@ -511,6 +555,55 @@ SpriteParams balance_params()
                         kClockBalanceRadius - 5, 5, 0, 3, 2, true};
 }
 
+} /* namespace */
+
+void clock_gear_phases(int32_t * zero_angles, int32_t * offsets)
+{
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        zero_angles[i] = 0;
+        offsets[i] = 0;
+    }
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        const ClockGearSpec & spec = kClockGearSpecs[i];
+        if(spec.parent < 0) continue;
+        const ClockGearSpec & parent = kClockGearSpecs[spec.parent];
+        double degrees = std::atan2(static_cast<double>(spec.y - parent.y),
+                                    static_cast<double>(spec.x - parent.x)) * 180.0 / kPi;
+        if(degrees < 0.0) degrees += 360.0;
+        const int32_t line_angle = static_cast<int32_t>(
+            degrees * kClockFullTurn / 360.0 + 0.5) & (kClockFullTurn - 1);
+        const int32_t parent_zero = zero_angles[spec.parent];
+        int32_t delta = (line_angle - parent_zero) & (kClockFullTurn - 1);
+        if(delta >= static_cast<int32_t>(kClockFullTurn / 2)) delta -= kClockFullTurn;
+        const int32_t driven_zero = line_angle + kClockFullTurn / 2 -
+            static_cast<int32_t>((static_cast<int64_t>(delta) * parent.teeth) / spec.teeth) -
+            kClockFullTurn / 2 / spec.teeth;
+        zero_angles[i] = static_cast<int32_t>(static_cast<uint32_t>(driven_zero) &
+                                               (kClockFullTurn - 1));
+        const int32_t parent_ratio = static_cast<int32_t>(
+            (static_cast<int64_t>(parent_zero) * parent.teeth) / spec.teeth);
+        offsets[i] = static_cast<int32_t>(static_cast<uint32_t>(zero_angles[i] + parent_ratio) &
+                                           (kClockFullTurn - 1));
+    }
+}
+
+void clock_gear_angles(uint32_t movement_angle, const int32_t * offsets, uint32_t * angles)
+{
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        const ClockGearSpec & spec = kClockGearSpecs[i];
+        if(spec.parent < 0) {
+            angles[i] = i == 6 ? (movement_angle * 3u) / 4u : movement_angle;
+        }
+        else {
+            const ClockGearSpec & parent = kClockGearSpecs[spec.parent];
+            const uint32_t rotated = (angles[spec.parent] * parent.teeth) / spec.teeth;
+            angles[i] = (static_cast<uint32_t>(offsets[i]) - rotated) & (kClockFullTurn - 1);
+        }
+    }
+}
+
+namespace {
+
 template<typename T>
 BasicPoint<T> hand_direction(int32_t angle, const int16_t * sine)
 {
@@ -574,7 +667,8 @@ bool clock_build_sprites(uint32_t * storage, ClockSprite * gears, ClockSprite * 
 
 void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t center_x,
                        int32_t center_y, int32_t angle, const int16_t * sine,
-                       int32_t clip_radius, const uint8_t * damage_mask)
+                       int32_t clip_radius, const uint8_t * damage_mask,
+                       ClockFrameOutput * output)
 {
     if(frame == nullptr || sprite.pixels == nullptr || sine == nullptr) return;
     const uint32_t wrapped = static_cast<uint32_t>(angle) & (kClockFullTurn - 1);
@@ -608,8 +702,8 @@ void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t cen
             const uint8_t alpha = static_cast<uint8_t>(pixel >> 24);
             if(alpha == 0) continue;
             const uint16_t color = static_cast<uint16_t>(pixel);
-            if(alpha == 255) frame[y * kClockWidth + x] = color;
-            else blend_pixel(&frame[y * kClockWidth + x], unpack_color(color), alpha);
+            if(alpha == 255) write_clock_pixel(frame, x, y, color, output);
+            else blend_clock_pixel(frame, x, y, unpack_color(color), alpha, output);
         }
     };
 
@@ -799,10 +893,10 @@ void render_clock_scene(uint16_t * pixels)
     }
 }
 
-void draw_clock_overlays(uint16_t * pixels)
+void draw_clock_overlays(uint16_t * pixels, ClockFrameOutput * output)
 {
     if(pixels == nullptr) return;
-    Canvas canvas(pixels);
+    Canvas canvas(pixels, nullptr, output);
     draw_bridge(canvas, Point{106.5, 112.5}, Point{170.5, 160.5}, false);
     draw_bridge(canvas, Point{212.5, 216.5}, Point{236.5, 248.5}, false);
     draw_bridge(canvas, Point{112.5, 232.5}, Point{160.5, 268.5}, true);
@@ -815,6 +909,30 @@ void draw_clock_overlays(uint16_t * pixels)
     }
     draw_bearing_with_ruby(canvas, kClockBalanceX + 0.5, kClockBalanceY + 0.5, 8.0);
     draw_screw(canvas, 302.5, 174.5, 4.2);
+}
+
+void clock_blit_overlays(uint16_t * frame, const ClockOverlayPixel * pixels,
+                         std::size_t count, const uint32_t * operations,
+                         const uint8_t * damage_mask, ClockFrameOutput * output)
+{
+    if(frame == nullptr || pixels == nullptr || operations == nullptr) return;
+    for(std::size_t i = 0; i < count; ++i) {
+        const ClockOverlayPixel & pixel = pixels[i];
+        if(pixel.x < 0 || pixel.y < 0 || pixel.x >= kClockWidth || pixel.y >= kClockHeight)
+            continue;
+        if(damage_mask != nullptr &&
+           damage_mask[(pixel.y / kClockDamageCellSize) * kClockDamageColumns +
+                       pixel.x / kClockDamageCellSize] == 0) continue;
+        for(uint32_t j = 0; j < pixel.operation_count; ++j) {
+            const uint32_t rgba = operations[pixel.first_operation + j];
+            const uint8_t alpha = static_cast<uint8_t>(rgba >> 24);
+            if(alpha == 0) continue;
+            const Color source{static_cast<uint8_t>(rgba >> 16),
+                               static_cast<uint8_t>(rgba >> 8),
+                               static_cast<uint8_t>(rgba)};
+            blend_clock_pixel(frame, pixel.x, pixel.y, source, alpha, output);
+        }
+    }
 }
 
 lv_area_t clock_hand_area(ClockHand hand, int32_t angle, const int16_t * sine)
@@ -830,10 +948,11 @@ lv_area_t clock_hand_area(ClockHand hand, int32_t angle, const int16_t * sine)
 }
 
 lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
-                          const int16_t * sine, const uint8_t * damage_mask)
+                          const int16_t * sine, const uint8_t * damage_mask,
+                          ClockFrameOutput * output)
 {
     if(frame == nullptr || sine == nullptr) return clipped_area(0, 0, -1, -1);
-    HandCanvas canvas(frame, damage_mask);
+    HandCanvas canvas(frame, damage_mask, output);
     const HandDimensions dimensions = hand_dimensions(hand);
     const float length = dimensions.length;
     const float tail_length = dimensions.tail_length;
@@ -887,10 +1006,11 @@ lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
     return hand_bounds(tail, tip, padding);
 }
 
-void clock_draw_hub(uint16_t * frame, const uint8_t * damage_mask)
+void clock_draw_hub(uint16_t * frame, const uint8_t * damage_mask,
+                    ClockFrameOutput * output)
 {
     if(frame == nullptr) return;
-    HandCanvas canvas(frame, damage_mask);
+    HandCanvas canvas(frame, damage_mask, output);
     const float x = kClockCenterX + 0.5f;
     const float y = kClockCenterY + 0.5f;
     canvas.circle(x + 2.0f, y + 3.0f, 16.0f, rgb(0, 2, 4), 170);

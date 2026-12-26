@@ -2,12 +2,17 @@
 
 #include "scene.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -15,6 +20,27 @@ namespace {
 
 constexpr std::size_t kPixelCount =
     static_cast<std::size_t>(winter::kClockWidth) * winter::kClockHeight;
+constexpr std::size_t kTileCount = winter::kClockDamageTileCount;
+constexpr std::size_t kPaletteIndexBits = 11;
+constexpr std::size_t kMaxPaletteSize = 1u << kPaletteIndexBits;
+
+struct GearDeltaAsset {
+    std::vector<uint32_t> frame_offsets;
+    std::vector<uint16_t> words;
+    std::vector<uint16_t> palette;
+};
+
+struct RecordedOverlayOperation {
+    int32_t x;
+    int32_t y;
+    uint32_t rgba;
+};
+
+void record_overlay_operation(int32_t x, int32_t y, uint32_t rgba, void * user_data)
+{
+    auto * operations = static_cast<std::vector<RecordedOverlayOperation> *>(user_data);
+    operations->push_back(RecordedOverlayOperation{x, y, rgba});
+}
 
 bool check_byte_order()
 {
@@ -40,9 +66,26 @@ bool check_byte_order()
     return true;
 }
 
+void write_u16_array(std::ostringstream & output, const char * name,
+                     const std::vector<uint16_t> & values)
+{
+    output << "extern const uint16_t " << name << "[" << values.size() << "] = {\n";
+    output << std::hex << std::setfill('0');
+    for(std::size_t i = 0; i < values.size(); ++i) {
+        if(i % 12 == 0) output << "    ";
+        output << "0x" << std::setw(4) << values[i];
+        if(i + 1 != values.size()) output << ",";
+        if(i % 12 == 11 || i + 1 == values.size()) output << "\n";
+        else output << " ";
+    }
+    output << "};\n\n" << std::dec;
+}
+
 std::string make_source(const std::vector<uint16_t> & background,
                         const std::vector<uint32_t> & sprites,
-                        const std::vector<winter::ClockOverlayPixel> & overlay)
+                        const std::vector<winter::ClockOverlayPixel> & overlay,
+                        const std::vector<uint32_t> & overlay_operations,
+                        const GearDeltaAsset & delta)
 {
     const auto * background_bytes = reinterpret_cast<const uint8_t *>(background.data());
     std::ostringstream output;
@@ -81,19 +124,179 @@ std::string make_source(const std::vector<uint16_t> & background,
 
     output << "extern const ClockOverlayPixel kClockOverlayPixels["
            << (overlay.empty() ? 1 : overlay.size()) << "] = {\n";
-    if(overlay.empty()) output << "    {0, 0, 0},\n";
+    if(overlay.empty()) output << "    {0, 0, 0, 0},\n";
     for(const winter::ClockOverlayPixel & pixel : overlay) {
-        output << "    {" << std::dec << pixel.x << ", " << pixel.y << ", 0x"
-               << std::hex << std::setw(4) << pixel.color << "},\n";
+        output << "    {" << std::dec << pixel.x << ", " << pixel.y << ", "
+               << pixel.first_operation << ", " << pixel.operation_count << "},\n";
     }
     output << "};\n\n"
               "extern const std::size_t kClockOverlayCount = "
            << std::dec << overlay.size() << ";\n\n"
               "static_assert(sizeof(kClockOverlayPixels) / sizeof(kClockOverlayPixels[0]) >=\n"
               "                  kClockOverlayCount,\n"
-              "              \"Clock overlay asset size mismatch\");\n\n"
+              "              \"Clock overlay asset size mismatch\");\n\n";
+
+    output << "extern const uint32_t kClockOverlayOperations["
+           << (overlay_operations.empty() ? 1 : overlay_operations.size()) << "] = {\n";
+    if(overlay_operations.empty()) output << "    0,\n";
+    output << std::hex;
+    for(std::size_t i = 0; i < overlay_operations.size(); ++i) {
+        if(i % 6 == 0) output << "    ";
+        output << "0x" << std::setw(8) << overlay_operations[i];
+        if(i + 1 != overlay_operations.size()) output << ",";
+        if(i % 6 == 5 || i + 1 == overlay_operations.size()) output << "\n";
+        else output << " ";
+    }
+    output << "};\n\n" << std::dec
+           << "extern const std::size_t kClockOverlayOperationCount = "
+           << overlay_operations.size() << ";\n\n"
+              "static_assert(sizeof(kClockOverlayOperations) / sizeof(kClockOverlayOperations[0]) >=\n"
+              "                  kClockOverlayOperationCount,\n"
+              "              \"Clock overlay operation asset size mismatch\");\n\n";
+
+    output << "extern const uint32_t kClockGearFrameOffsets["
+           << delta.frame_offsets.size() << "] = {\n";
+    output << std::hex;
+    for(std::size_t i = 0; i < delta.frame_offsets.size(); ++i) {
+        if(i % 6 == 0) output << "    ";
+        output << "0x" << std::setw(8) << delta.frame_offsets[i];
+        if(i + 1 != delta.frame_offsets.size()) output << ",";
+        if(i % 6 == 5 || i + 1 == delta.frame_offsets.size()) output << "\n";
+        else output << " ";
+    }
+    output << "};\n\n" << std::dec;
+    write_u16_array(output, "kClockGearDeltaData", delta.words);
+    output << "extern const std::size_t kClockGearDeltaWordCount = "
+           << delta.words.size() << ";\n\n"
+              "static_assert(sizeof(kClockGearDeltaData) ==\n"
+              "                  kClockGearDeltaWordCount * sizeof(uint16_t),\n"
+              "              \"Clock gear delta asset size mismatch\");\n\n";
+    write_u16_array(output, "kClockGearDeltaPalette", delta.palette);
+    output << "extern const std::size_t kClockGearDeltaPaletteCount = "
+           << delta.palette.size() << ";\n\n"
+              "static_assert(sizeof(kClockGearDeltaPalette) ==\n"
+              "                  kClockGearDeltaPaletteCount * sizeof(uint16_t),\n"
+              "              \"Clock gear palette asset size mismatch\");\n\n"
               "} /* namespace winter */\n";
     return output.str();
+}
+
+void append_packed_indices(std::vector<uint16_t> & words,
+                           const std::vector<uint16_t> & indices)
+{
+    const std::size_t first_word = words.size();
+    const std::size_t bit_count = indices.size() * kPaletteIndexBits;
+    words.resize(first_word + (bit_count + 15) / 16, 0);
+    for(std::size_t i = 0; i < indices.size(); ++i) {
+        for(std::size_t bit = 0; bit < kPaletteIndexBits; ++bit) {
+            if((indices[i] & (1u << bit)) == 0) continue;
+            const std::size_t absolute_bit = i * kPaletteIndexBits + bit;
+            words[first_word + absolute_bit / 16] |=
+                static_cast<uint16_t>(1u << (absolute_bit % 16));
+        }
+    }
+}
+
+GearDeltaAsset make_gear_delta(const std::vector<uint16_t> & background,
+                               std::vector<uint32_t> & sprites)
+{
+    winter::ClockSprite gears[winter::kClockGearCount]{};
+    winter::ClockSprite balance{};
+    if(!winter::clock_build_sprites(sprites.data(), gears, &balance)) {
+        throw std::runtime_error("Could not build clock sprites for gear animation");
+    }
+
+    int16_t sine[winter::kClockSineCount];
+    for(int32_t i = 0; i < winter::kClockSineCount; ++i) {
+        sine[i] = static_cast<int16_t>(std::sin(i * 2.0 * 3.14159265358979323846 /
+                                                winter::kClockSineCount) * 32767.0);
+    }
+    int32_t zero_angles[winter::kClockGearCount]{};
+    int32_t gear_offsets[winter::kClockGearCount]{};
+    winter::clock_gear_phases(zero_angles, gear_offsets);
+
+    std::vector<std::vector<uint16_t>> frames;
+    frames.reserve(winter::kClockGearAnimationFrames);
+    for(uint32_t frame_index = 0; frame_index < winter::kClockGearAnimationFrames; ++frame_index) {
+        const uint32_t tick = frame_index * 2;
+        const uint32_t movement = tick * winter::kClockFullTurn /
+                                  winter::kClockGearAnimationTicks;
+        uint32_t angles[winter::kClockGearCount]{};
+        winter::clock_gear_angles(movement, gear_offsets, angles);
+        std::vector<uint16_t> frame = background;
+        for(int32_t i = 0; i < winter::kClockGearCount; ++i) {
+            const winter::ClockGearSpec & spec = winter::kClockGearSpecs[i];
+            winter::clock_draw_sprite(frame.data(), gears[i], spec.x, spec.y,
+                                      static_cast<int32_t>(angles[i]), sine);
+        }
+        frames.push_back(std::move(frame));
+    }
+
+    std::set<uint16_t> palette_set;
+    for(uint32_t target = 0; target < winter::kClockGearAnimationFrames; ++target) {
+        const std::vector<uint16_t> & previous = frames[(target + winter::kClockGearAnimationFrames - 1) %
+                                                        winter::kClockGearAnimationFrames];
+        const std::vector<uint16_t> & next = frames[target];
+        for(std::size_t i = 0; i < kPixelCount; ++i) {
+            if(previous[i] != next[i]) palette_set.insert(next[i]);
+        }
+    }
+    if(palette_set.size() > kMaxPaletteSize) {
+        throw std::runtime_error("Clock gear palette exceeds 11 bits: " +
+                                 std::to_string(palette_set.size()));
+    }
+
+    GearDeltaAsset result;
+    result.palette.assign(palette_set.begin(), palette_set.end());
+    std::array<int32_t, 65536> color_indices;
+    color_indices.fill(-1);
+    for(std::size_t i = 0; i < result.palette.size(); ++i)
+        color_indices[result.palette[i]] = static_cast<int32_t>(i);
+
+    result.frame_offsets.assign(winter::kClockGearAnimationFrames + 1, 0);
+    for(uint32_t target = 0; target < winter::kClockGearAnimationFrames; ++target) {
+        result.frame_offsets[target] = static_cast<uint32_t>(result.words.size());
+        const std::vector<uint16_t> & previous = frames[(target + winter::kClockGearAnimationFrames - 1) %
+                                                        winter::kClockGearAnimationFrames];
+        const std::vector<uint16_t> & next = frames[target];
+        std::vector<uint16_t> masks(kTileCount, 0);
+        for(std::size_t i = 0; i < kPixelCount; ++i) {
+            if(previous[i] == next[i]) continue;
+            const int32_t x = static_cast<int32_t>(i % winter::kClockWidth);
+            const int32_t y = static_cast<int32_t>(i / winter::kClockWidth);
+            const int32_t tile = (y / winter::kClockDamageCellSize) *
+                                 winter::kClockDamageColumns + x / winter::kClockDamageCellSize;
+            masks[tile] = static_cast<uint16_t>(masks[tile] |
+                (1u << ((y % winter::kClockDamageCellSize) * winter::kClockDamageCellSize +
+                        x % winter::kClockDamageCellSize)));
+        }
+        uint32_t tile_count = 0;
+        for(uint16_t mask : masks) if(mask != 0) ++tile_count;
+        if(tile_count == 0) throw std::runtime_error("Empty clock gear delta block");
+        if(tile_count > 65535) throw std::runtime_error("Too many tiles in clock delta");
+        result.words.push_back(static_cast<uint16_t>(tile_count));
+        for(uint32_t tile = 0; tile < kTileCount; ++tile) {
+            const uint16_t mask = masks[tile];
+            if(mask == 0) continue;
+            result.words.push_back(static_cast<uint16_t>(tile));
+            result.words.push_back(mask);
+            const int32_t tile_x = tile % winter::kClockDamageColumns;
+            const int32_t tile_y = tile / winter::kClockDamageColumns;
+            std::vector<uint16_t> indices;
+            for(int32_t bit = 0; bit < 16; ++bit) {
+                if((mask & (1u << bit)) == 0) continue;
+                const int32_t x = tile_x * winter::kClockDamageCellSize + bit % 4;
+                const int32_t y = tile_y * winter::kClockDamageCellSize + bit / 4;
+                const int32_t index = color_indices[next[y * winter::kClockWidth + x]];
+                if(index < 0) throw std::runtime_error("Missing clock gear palette entry");
+                indices.push_back(static_cast<uint16_t>(index));
+            }
+            append_packed_indices(result.words, indices);
+        }
+    }
+    result.frame_offsets[winter::kClockGearAnimationFrames] =
+        static_cast<uint32_t>(result.words.size());
+    return result;
 }
 
 void usage(const char * program)
@@ -118,58 +321,94 @@ int main(int argc, char ** argv)
     const char * path = argv[check ? 2 : 1];
     if(!check_byte_order()) return 1;
 
-    std::vector<uint16_t> background(kPixelCount);
-    winter::render_clock_scene(background.data());
+    try {
+        std::vector<uint16_t> background(kPixelCount);
+        winter::render_clock_scene(background.data());
 
-    std::vector<uint32_t> sprites(winter::clock_sprite_storage_bytes() / sizeof(uint32_t));
-    winter::ClockSprite gears[winter::kClockGearCount]{};
-    winter::ClockSprite balance{};
-    if(!winter::clock_build_sprites(sprites.data(), gears, &balance)) {
-        std::cerr << "Could not build clock sprites\n";
+        std::vector<uint32_t> sprites(winter::clock_sprite_storage_bytes() / sizeof(uint32_t));
+        winter::ClockSprite gears[winter::kClockGearCount]{};
+        winter::ClockSprite balance{};
+        if(!winter::clock_build_sprites(sprites.data(), gears, &balance)) {
+            std::cerr << "Could not build clock sprites\n";
+            return 1;
+        }
+
+        std::vector<uint16_t> overlay_frame = background;
+        std::vector<RecordedOverlayOperation> recorded_operations;
+        winter::ClockFrameOutput recorder;
+        recorder.overlay_recorder = record_overlay_operation;
+        recorder.overlay_recorder_user_data = &recorded_operations;
+        winter::draw_clock_overlays(overlay_frame.data(), &recorder);
+
+        /* Group operations by destination pixel while preserving their original
+         * draw order within each pixel. A final dial color is not sufficient:
+         * translucent overlays must blend with whichever gear is underneath. */
+        std::stable_sort(recorded_operations.begin(), recorded_operations.end(),
+                         [](const RecordedOverlayOperation & a,
+                            const RecordedOverlayOperation & b) {
+                             return a.y * winter::kClockWidth + a.x <
+                                    b.y * winter::kClockWidth + b.x;
+                         });
+        std::vector<winter::ClockOverlayPixel> overlay;
+        std::vector<uint32_t> overlay_operations;
+        for(std::size_t first = 0; first < recorded_operations.size();) {
+            std::size_t last = first + 1;
+            while(last < recorded_operations.size() &&
+                  recorded_operations[last].x == recorded_operations[first].x &&
+                  recorded_operations[last].y == recorded_operations[first].y)
+                ++last;
+            winter::ClockOverlayPixel pixel{
+                static_cast<int16_t>(recorded_operations[first].x),
+                static_cast<int16_t>(recorded_operations[first].y),
+                static_cast<uint32_t>(overlay_operations.size()),
+                static_cast<uint32_t>(last - first)};
+            overlay.push_back(pixel);
+            for(std::size_t i = first; i < last; ++i)
+                overlay_operations.push_back(recorded_operations[i].rgba);
+            first = last;
+        }
+
+        const GearDeltaAsset delta = make_gear_delta(background, sprites);
+        const std::string expected = make_source(background, sprites, overlay,
+                                                  overlay_operations, delta);
+        if(check) {
+            std::ifstream input(path, std::ios::binary);
+            if(!input) {
+                std::cerr << "Could not read " << path << "\n";
+                return 1;
+            }
+            const std::string actual((std::istreambuf_iterator<char>(input)),
+                                     std::istreambuf_iterator<char>());
+            if(input.bad()) {
+                std::cerr << "Could not read " << path << "\n";
+                return 1;
+            }
+            if(actual != expected) {
+                std::cerr << path << " does not match a fresh clock render\n";
+                return 1;
+            }
+            std::cout << "Verified clock background, sprites, overlay and gear animation against the procedural renderer\n";
+            return 0;
+        }
+
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output << expected;
+        output.close();
+        if(!output) {
+            std::cerr << "Could not write " << path << "\n";
+            return 1;
+        }
+        std::cout << "Generated " << path << " ("
+                  << winter::kClockBackgroundBytes << " background bytes, "
+                  << sprites.size() * sizeof(uint32_t) << " sprite bytes, "
+                  << overlay.size() * sizeof(winter::ClockOverlayPixel) << " overlay bytes, "
+                  << overlay_operations.size() * sizeof(uint32_t) << " overlay operation bytes, "
+                  << delta.words.size() * sizeof(uint16_t) << " gear delta bytes, "
+                  << delta.palette.size() * sizeof(uint16_t) << " palette bytes)\n";
+    }
+    catch(const std::exception & error) {
+        std::cerr << error.what() << '\n';
         return 1;
     }
-
-    std::vector<uint16_t> overlay_frame = background;
-    winter::draw_clock_overlays(overlay_frame.data());
-    std::vector<winter::ClockOverlayPixel> overlay;
-    for(std::size_t i = 0; i < overlay_frame.size(); ++i) {
-        if(overlay_frame[i] == background[i]) continue;
-        overlay.push_back(winter::ClockOverlayPixel{
-            static_cast<int16_t>(i % winter::kClockWidth),
-            static_cast<int16_t>(i / winter::kClockWidth), overlay_frame[i]});
-    }
-
-    const std::string expected = make_source(background, sprites, overlay);
-    if(check) {
-        std::ifstream input(path, std::ios::binary);
-        if(!input) {
-            std::cerr << "Could not read " << path << "\n";
-            return 1;
-        }
-        const std::string actual((std::istreambuf_iterator<char>(input)),
-                                 std::istreambuf_iterator<char>());
-        if(input.bad()) {
-            std::cerr << "Could not read " << path << "\n";
-            return 1;
-        }
-        if(actual != expected) {
-            std::cerr << path << " does not match a fresh clock render\n";
-            return 1;
-        }
-        std::cout << "Verified clock background, sprites and overlay against the procedural renderer\n";
-        return 0;
-    }
-
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
-    output << expected;
-    output.close();
-    if(!output) {
-        std::cerr << "Could not write " << path << "\n";
-        return 1;
-    }
-    std::cout << "Generated " << path << " ("
-              << winter::kClockBackgroundBytes << " background bytes, "
-              << sprites.size() * sizeof(uint32_t) << " sprite bytes, "
-              << overlay.size() * sizeof(winter::ClockOverlayPixel) << " overlay bytes)\n";
     return 0;
 }

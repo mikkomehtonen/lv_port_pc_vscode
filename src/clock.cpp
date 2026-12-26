@@ -9,6 +9,10 @@
 #include <cstring>
 #include <ctime>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 #include "platform.h"
 #include "clock_assets.h"
 
@@ -50,14 +54,38 @@ int64_t clock_monotonic_us()
 #endif
 }
 
-int32_t wrap_signed_angle(int32_t angle)
-{
-    return static_cast<int32_t>(static_cast<uint32_t>(angle) & (kClockFullTurn - 1));
-}
-
 uint16_t swap_rgb565(uint16_t value)
 {
     return static_cast<uint16_t>((value >> 8) | (value << 8));
+}
+
+uint32_t population_count(uint32_t value)
+{
+    uint32_t count = 0;
+    while(value != 0) {
+        value &= value - 1;
+        ++count;
+    }
+    return count;
+}
+
+uint32_t trailing_zero_count(uint32_t value)
+{
+    /* The delta mask is nonzero at every call site. */
+#if defined(_MSC_VER)
+    unsigned long index = 0;
+    _BitScanForward(&index, value);
+    return index;
+#elif defined(__GNUC__) || defined(__clang__)
+    return static_cast<uint32_t>(__builtin_ctz(value));
+#else
+    uint32_t count = 0;
+    while((value & 1u) == 0) {
+        value >>= 1;
+        ++count;
+    }
+    return count;
+#endif
 }
 
 void set_sprite_layout(ClockSprite & sprite, const uint32_t * pixels, int32_t extent)
@@ -99,6 +127,8 @@ bool ClockMode::create(lv_obj_t * parent)
     frame_valid_ = false;
     force_redraw_ = false;
     frame_pending_ = false;
+    rendered_gear_frame_ = -1;
+    diagnostic_static_done_ = false;
     reset_performance_window(clock_monotonic_us());
     initialize_sine();
     initialize_gear_phases();
@@ -242,30 +272,8 @@ void ClockMode::initialize_sine()
 
 void ClockMode::initialize_gear_phases()
 {
-    for(int32_t i = 0; i < kClockGearCount; ++i) {
-        gear_zero_angles_[i] = 0;
-        gear_offsets_[i] = 0;
-    }
-    for(int32_t i = 0; i < kClockGearCount; ++i) {
-        const ClockGearSpec & spec = kClockGearSpecs[i];
-        if(spec.parent < 0) continue;
-        const ClockGearSpec & parent = kClockGearSpecs[spec.parent];
-        double degrees = std::atan2(static_cast<double>(spec.y - parent.y),
-                                    static_cast<double>(spec.x - parent.x)) * 180.0 / kPi;
-        if(degrees < 0.0) degrees += 360.0;
-        const int32_t line_angle = static_cast<int32_t>(
-            degrees * kClockFullTurn / 360.0 + 0.5) & (kClockFullTurn - 1);
-        const int32_t parent_zero = gear_zero_angles_[spec.parent];
-        int32_t delta = (line_angle - parent_zero) & (kClockFullTurn - 1);
-        if(delta >= static_cast<int32_t>(kClockFullTurn / 2)) delta -= kClockFullTurn;
-        const int32_t driven_zero = line_angle + kClockFullTurn / 2 -
-            static_cast<int32_t>((static_cast<int64_t>(delta) * parent.teeth) / spec.teeth) -
-            kClockFullTurn / 2 / spec.teeth;
-        gear_zero_angles_[i] = wrap_signed_angle(driven_zero);
-        const int32_t parent_ratio = static_cast<int32_t>(
-            (static_cast<int64_t>(parent_zero) * parent.teeth) / spec.teeth);
-        gear_offsets_[i] = wrap_signed_angle(gear_zero_angles_[i] + parent_ratio);
-    }
+    int32_t zero_angles[kClockGearCount]{};
+    clock_gear_phases(zero_angles, gear_offsets_);
 }
 
 void ClockMode::destroy()
@@ -292,6 +300,8 @@ void ClockMode::destroy()
     overlay_pixels_ = nullptr;
     overlay_count_ = 0;
     reset_dirty();
+    rendered_gear_frame_ = -1;
+    diagnostic_static_done_ = false;
     frame_valid_ = false;
     force_redraw_ = false;
     frame_pending_ = false;
@@ -326,12 +336,12 @@ ClockHandAngles ClockMode::calculate_hand_angles(int hour, int minute,
     minute = std::max(0, std::min(59, minute));
     millisecond = std::min<uint32_t>(millisecond, 59999u);
 
-    /* All three hands derive from the same fractional-second value. The
-     * ratios are exact clock ratios: second=60 units, minute=1/60 of a
-     * second-hand turn, and hour=1/12 of a minute-hand turn. */
+    /* The second hand ticks once per second. Keep the minute and hour hands
+     * tied to the unquantized value so their accuracy is unchanged. */
     ClockHandAngles angles;
-    angles.second = millisecond * kClockFullTurn / 60000u;
-    angles.minute = (static_cast<uint32_t>(minute) * kClockFullTurn + angles.second) / 60u;
+    const uint32_t continuous_second = millisecond * kClockFullTurn / 60000u;
+    angles.second = (millisecond / 1000u) * kClockFullTurn / 60u;
+    angles.minute = (static_cast<uint32_t>(minute) * kClockFullTurn + continuous_second) / 60u;
     angles.hour = (static_cast<uint32_t>(hour) * kClockFullTurn + angles.minute) / 12u;
     return angles;
 }
@@ -343,20 +353,8 @@ uint32_t ClockMode::linked_gear_angle(uint32_t parent_angle, uint8_t parent_teet
     return (static_cast<uint32_t>(offset) - rotated) & (kClockFullTurn - 1);
 }
 
-void ClockMode::compute_gear_angles()
+void ClockMode::compute_balance_angle()
 {
-    for(int32_t i = 0; i < kClockGearCount; ++i) {
-        const ClockGearSpec & spec = kClockGearSpecs[i];
-        if(spec.parent < 0) {
-            /* The second train runs at a calm independent rate. */
-            gear_angles_[i] = i == 6 ? (movement_angle_ * 3u) / 4u : movement_angle_;
-        }
-        else {
-            const ClockGearSpec & parent = kClockGearSpecs[spec.parent];
-            gear_angles_[i] = linked_gear_angle(gear_angles_[spec.parent], parent.teeth,
-                                                spec.teeth, gear_offsets_[i]);
-        }
-    }
     const int32_t phase = static_cast<int32_t>(balance_phase_ >> 5) & (kClockSineCount - 1);
     /* +/-35 degrees, sampled from the same table as the hands. */
     balance_angle_ = (static_cast<int32_t>(sine_[phase]) * 6371) / 32767;
@@ -364,25 +362,17 @@ void ClockMode::compute_gear_angles()
 
 void ClockMode::compose_full_frame()
 {
+    /* Keep the mechanical layer separate from the moving details. Full
+     * redraws remain procedural so any pose can be recovered after a stall. */
+    const uint32_t gear_frame = target_gear_frame();
+    const uint32_t gear_movement = gear_frame * kClockFullTurn / kClockGearAnimationFrames;
+    clock_gear_angles(gear_movement, gear_offsets_, rendered_gear_angles_);
     std::memcpy(background_, kClockBackground, kFrameBytes);
     for(int32_t i = 0; i < kClockGearCount; ++i) {
         const ClockGearSpec & spec = kClockGearSpecs[i];
-        clock_draw_sprite(background_, gears_[i], spec.x, spec.y, gear_angles_[i], sine_);
+        clock_draw_sprite(background_, gears_[i], spec.x, spec.y,
+                          rendered_gear_angles_[i], sine_);
     }
-    clock_draw_sprite(background_, balance_sprite_, kClockBalanceX, kClockBalanceY,
-                      balance_angle_, sine_);
-
-    for(std::size_t i = 0; i < overlay_count_; ++i) {
-        const ClockOverlayPixel & pixel = overlay_pixels_[i];
-        background_[pixel.y * kWidth + pixel.x] = pixel.color;
-    }
-
-    const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
-    const uint32_t angles[] = {hand_angles_.hour, hand_angles_.minute, hand_angles_.second};
-    for(int32_t i = 0; i < 3; ++i) {
-        clock_draw_hand(background_, hands[i], static_cast<int32_t>(angles[i]), sine_);
-    }
-    clock_draw_hub(background_);
     if(frame_swapped_) {
         for(int32_t i = 0; i < kWidth * kHeight; ++i)
             frame_[i] = swap_rgb565(background_[i]);
@@ -390,9 +380,21 @@ void ClockMode::compose_full_frame()
     else {
         std::memcpy(frame_, background_, kFrameBytes);
     }
+    ClockFrameOutput output;
+    output.swapped = frame_swapped_;
+    clock_draw_sprite(frame_, balance_sprite_, kClockBalanceX, kClockBalanceY,
+                      balance_angle_, sine_, kClockMovementRadius, nullptr, &output);
+    clock_blit_overlays(frame_, overlay_pixels_, overlay_count_, kClockOverlayOperations,
+                        nullptr, &output);
 
-    for(int32_t i = 0; i < kClockGearCount; ++i)
-        rendered_gear_angles_[i] = gear_angles_[i];
+    const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
+    const uint32_t angles[] = {hand_angles_.hour, hand_angles_.minute, hand_angles_.second};
+    for(int32_t i = 0; i < 3; ++i) {
+        clock_draw_hand(frame_, hands[i], static_cast<int32_t>(angles[i]), sine_, nullptr, &output);
+    }
+    clock_draw_hub(frame_, nullptr, &output);
+
+    rendered_gear_frame_ = static_cast<int32_t>(gear_frame);
     rendered_balance_angle_ = balance_angle_;
     rendered_hand_angles_ = hand_angles_;
     for(int32_t i = 0; i < 3; ++i)
@@ -443,62 +445,8 @@ bool ClockMode::area_has_damage(const lv_area_t & area) const
 
 void ClockMode::restore_damage()
 {
-    uint8_t * destination = reinterpret_cast<uint8_t *>(background_);
-    for(int32_t tile_y = 0; tile_y < kDirtyCellRows; ++tile_y) {
-        for(int32_t tile_x = 0; tile_x < kDirtyCellColumns; ++tile_x) {
-            const int32_t tile = tile_y * kDirtyCellColumns + tile_x;
-            if(damage_tiles_[tile] == 0) continue;
-            const int32_t x1 = tile_x * kDirtyCellSize;
-            const int32_t y1 = tile_y * kDirtyCellSize;
-            const int32_t x2 = std::min(kWidth, x1 + kDirtyCellSize);
-            const int32_t y2 = std::min(kHeight, y1 + kDirtyCellSize);
-            const int32_t row_bytes = (x2 - x1) * kBytesPerPixel;
-            for(int32_t y = y1; y < y2; ++y) {
-                const std::size_t offset = (static_cast<std::size_t>(y) * kWidth + x1) *
-                                           kBytesPerPixel;
-                std::memcpy(destination + offset, kClockBackground + offset, row_bytes);
-            }
-        }
-    }
-}
-
-void ClockMode::redraw_damage()
-{
-    int64_t stage_started_us = clock_monotonic_us();
-    for(int32_t i = 0; i < kClockGearCount; ++i) {
-        const ClockGearSpec & spec = kClockGearSpecs[i];
-        clock_draw_sprite(background_, gears_[i], spec.x, spec.y, rendered_gear_angles_[i],
-                          sine_, kClockMovementRadius, damage_tiles_);
-    }
-    clock_draw_sprite(background_, balance_sprite_, kClockBalanceX, kClockBalanceY,
-                      rendered_balance_angle_, sine_, kClockMovementRadius, damage_tiles_);
-    performance_.sprite_us += clock_monotonic_us() - stage_started_us;
-
-    stage_started_us = clock_monotonic_us();
-    for(std::size_t i = 0; i < overlay_count_; ++i) {
-        const ClockOverlayPixel & pixel = overlay_pixels_[i];
-        const int32_t tile = (pixel.y / kDirtyCellSize) * kDirtyCellColumns +
-                             pixel.x / kDirtyCellSize;
-        if(damage_tiles_[tile] != 0)
-            background_[pixel.y * kWidth + pixel.x] = pixel.color;
-    }
-
-    const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
-    const uint32_t angles[] = {rendered_hand_angles_.hour, rendered_hand_angles_.minute,
-                               rendered_hand_angles_.second};
-    for(int32_t i = 0; i < 3; ++i) {
-        if(area_has_damage(rendered_hand_areas_[i])) {
-            clock_draw_hand(background_, hands[i], static_cast<int32_t>(angles[i]), sine_,
-                            damage_tiles_);
-        }
-    }
-    if(area_has_damage(clock_hub_area())) clock_draw_hub(background_, damage_tiles_);
-    performance_.hand_us += clock_monotonic_us() - stage_started_us;
-}
-
-void ClockMode::diff_damage()
-{
-    std::fill_n(changed_tiles_, kDirtyCellCount, 0);
+    /* Restore the displayed tiles from the mechanical layer, then redraw only
+     * the moving details whose bounds intersect the damage. */
     for(int32_t tile_y = 0; tile_y < kDirtyCellRows; ++tile_y) {
         for(int32_t tile_x = 0; tile_x < kDirtyCellColumns; ++tile_x) {
             const int32_t tile = tile_y * kDirtyCellColumns + tile_x;
@@ -522,24 +470,158 @@ void ClockMode::diff_damage()
     }
 }
 
-void ClockMode::compose_local_frame()
+void ClockMode::redraw_damage()
+{
+    ClockFrameOutput output;
+    output.swapped = frame_swapped_;
+    output.changed_tiles = changed_tiles_;
+    output.changed_pixels = &performance_.changed_pixels;
+
+    int64_t stage_started_us = clock_monotonic_us();
+    if(area_has_damage(clock_balance_area())) {
+        clock_draw_sprite(frame_, balance_sprite_, kClockBalanceX, kClockBalanceY,
+                          rendered_balance_angle_, sine_, kClockMovementRadius,
+                          damage_tiles_, &output);
+    }
+    clock_blit_overlays(frame_, overlay_pixels_, overlay_count_, kClockOverlayOperations,
+                        damage_tiles_, &output);
+    performance_.sprite_us += clock_monotonic_us() - stage_started_us;
+
+    stage_started_us = clock_monotonic_us();
+    const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
+    const uint32_t angles[] = {rendered_hand_angles_.hour, rendered_hand_angles_.minute,
+                               rendered_hand_angles_.second};
+    for(int32_t i = 0; i < 3; ++i) {
+        if(area_has_damage(rendered_hand_areas_[i])) {
+            clock_draw_hand(frame_, hands[i], static_cast<int32_t>(angles[i]), sine_,
+                            damage_tiles_, &output);
+        }
+    }
+    if(area_has_damage(clock_hub_area())) clock_draw_hub(frame_, damage_tiles_, &output);
+    performance_.hand_us += clock_monotonic_us() - stage_started_us;
+}
+
+uint32_t ClockMode::target_gear_frame() const
+{
+    /* A recreated mode has no rendered pose yet. Seed it from the preserved
+     * mechanism phase instead of clamping the invalid sentinel to pose zero. */
+    if(rendered_gear_frame_ < 0)
+        return (movement_step_ / 2) % kClockGearAnimationFrames;
+    if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::HandsOnly) ||
+       diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::StaticOnly) ||
+       diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::RefreshOnly)) {
+        return static_cast<uint32_t>(rendered_gear_frame_);
+    }
+    /* movement_step_ is the exact 360-step source phase. Deriving the pose
+     * from movement_angle_ would truncate early enough to lag every other
+     * generated pose (for example, step 2 would still select pose 0). */
+    return (movement_step_ / 2) % kClockGearAnimationFrames;
+}
+
+ClockMode::GearDeltaSource ClockMode::default_gear_delta_source()
+{
+    return GearDeltaSource{kClockGearFrameOffsets, kClockGearDeltaData,
+                           kClockGearDeltaWordCount, kClockGearDeltaPalette,
+                           kClockGearDeltaPaletteCount};
+}
+
+bool ClockMode::apply_gear_delta(uint32_t target_frame)
+{
+    return apply_gear_delta(target_frame, default_gear_delta_source());
+}
+
+bool ClockMode::apply_gear_delta(uint32_t target_frame, const GearDeltaSource & source)
+{
+    if(target_frame >= kClockGearAnimationFrames || source.frame_offsets == nullptr ||
+       source.data == nullptr || source.palette == nullptr) return false;
+    const uint32_t first_word = source.frame_offsets[target_frame];
+    const uint32_t last_word = source.frame_offsets[target_frame + 1];
+    if(first_word >= source.word_count || last_word <= first_word ||
+       last_word > source.word_count)
+        return false;
+    const uint16_t * cursor = source.data + first_word;
+    const uint16_t * const end = source.data + last_word;
+    const uint16_t tile_count = *cursor++;
+    if(tile_count == 0) return false;
+    for(uint32_t i = 0; i < tile_count; ++i) {
+        if(static_cast<std::size_t>(end - cursor) < 2) return false;
+        const uint32_t tile = *cursor++;
+        const uint16_t mask = *cursor++;
+        if(tile >= kDirtyCellCount || mask == 0) return false;
+        const uint32_t changed_count = population_count(mask);
+        const uint32_t packed_words = (changed_count * 11 + 15) / 16;
+        if(static_cast<std::size_t>(end - cursor) < packed_words) return false;
+        const uint16_t * const packed = cursor;
+        cursor += packed_words;
+
+        const int32_t tile_x = tile % kDirtyCellColumns;
+        const int32_t tile_y = tile / kDirtyCellColumns;
+        uint32_t bit_offset = 0;
+        uint32_t bit = 0;
+        uint32_t remaining = mask;
+        while(remaining != 0) {
+            const uint32_t skip = trailing_zero_count(remaining);
+            bit += skip;
+            remaining >>= skip;
+            const uint32_t word_index = bit_offset / 16;
+            const uint32_t shift = bit_offset % 16;
+            if(word_index >= packed_words) return false;
+            uint32_t pair = packed[word_index];
+            if(shift > 5) {
+                if(word_index + 1 >= packed_words) return false;
+                pair |= static_cast<uint32_t>(packed[word_index + 1]) << 16;
+            }
+            const uint32_t palette_index = (pair >> shift) & 0x7ffu;
+            if(palette_index >= source.palette_count) return false;
+            const int32_t x = tile_x * kDirtyCellSize + bit % kDirtyCellSize;
+            const int32_t y = tile_y * kDirtyCellSize + bit / kDirtyCellSize;
+            background_[y * kWidth + x] = source.palette[palette_index];
+            bit_offset += 11;
+            remaining >>= 1;
+            ++bit;
+        }
+        damage_tiles_[tile] = 1;
+        damage_any_ = true;
+        ++performance_.gear_delta_tiles;
+    }
+    if(cursor != end) return false;
+    performance_.gear_delta_bytes +=
+        static_cast<uint64_t>(last_word - first_word) * 2;
+    return true;
+}
+
+void ClockMode::compose_local_frame(const GearDeltaSource & source)
 {
     reset_dirty();
     int64_t stage_started_us = clock_monotonic_us();
-
-    /* Gears advance at 15 FPS, while the balance wheel and seconds hand retain
-     * the 30 FPS update rate. Unchanged layers use their rendered angles when
-     * a damaged tile is replayed, so their pixels never advance partially. */
-    const bool update_gears = tick_count_ % kGearUpdateInterval == 0;
-    for(int32_t i = 0; i < kClockGearCount; ++i) {
-        if(!update_gears || gear_angles_[i] == rendered_gear_angles_[i]) continue;
-        const ClockGearSpec & spec = kClockGearSpecs[i];
-        if(clock_sprite_damage(gears_[i], spec.x, spec.y, rendered_gear_angles_[i],
-                               gear_angles_[i], sine_, kClockMovementRadius, damage_tiles_))
-            damage_any_ = true;
-        rendered_gear_angles_[i] = gear_angles_[i];
+    if(rendered_gear_frame_ < 0) {
+        force_redraw_ = true;
+        performance_.composition_us += clock_monotonic_us() - stage_started_us;
+        return;
     }
-    if(balance_angle_ != rendered_balance_angle_) {
+
+    /* The generated strip advances only when its visible 15 FPS pose changes.
+     * Balance and hands retain independent phase/angle-based updates. */
+    const uint32_t target_frame = target_gear_frame();
+    if(target_frame != static_cast<uint32_t>(rendered_gear_frame_)) {
+        uint32_t current_frame = static_cast<uint32_t>(rendered_gear_frame_);
+        do {
+            current_frame = (current_frame + 1) % kClockGearAnimationFrames;
+            if(!apply_gear_delta(current_frame, source)) {
+                force_redraw_ = true;
+                performance_.composition_us += clock_monotonic_us() - stage_started_us;
+                return;
+            }
+        } while(current_frame != target_frame);
+        rendered_gear_frame_ = static_cast<int32_t>(target_frame);
+        const uint32_t gear_movement = target_frame * kClockFullTurn / kClockGearAnimationFrames;
+        clock_gear_angles(gear_movement, gear_offsets_, rendered_gear_angles_);
+    }
+
+    const bool animate_hands =
+        diagnostic_mode_ != static_cast<uint8_t>(DiagnosticMode::GearsOnly) &&
+        diagnostic_mode_ != static_cast<uint8_t>(DiagnosticMode::StaticOnly);
+    if(animate_hands && balance_angle_ != rendered_balance_angle_) {
         if(clock_sprite_damage(balance_sprite_, kClockBalanceX, kClockBalanceY,
                                rendered_balance_angle_, balance_angle_, sine_,
                                kClockMovementRadius, damage_tiles_))
@@ -547,32 +629,34 @@ void ClockMode::compose_local_frame()
         rendered_balance_angle_ = balance_angle_;
     }
 
-    const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
-    const uint32_t targets[] = {hand_angles_.hour, hand_angles_.minute, hand_angles_.second};
-    const uint32_t rendered[] = {rendered_hand_angles_.hour, rendered_hand_angles_.minute,
-                                 rendered_hand_angles_.second};
-    for(int32_t i = 0; i < 3; ++i) {
-        if(targets[i] == rendered[i]) continue;
-        add_damage_area(rendered_hand_areas_[i]);
-        const lv_area_t new_area = clock_hand_area(hands[i], static_cast<int32_t>(targets[i]), sine_);
-        add_damage_area(new_area);
-        rendered_hand_areas_[i] = new_area;
-        if(i == 0) rendered_hand_angles_.hour = targets[i];
-        else if(i == 1) rendered_hand_angles_.minute = targets[i];
-        else rendered_hand_angles_.second = targets[i];
+    if(animate_hands) {
+        const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
+        const uint32_t targets[] = {hand_angles_.hour, hand_angles_.minute, hand_angles_.second};
+        const uint32_t rendered[] = {rendered_hand_angles_.hour, rendered_hand_angles_.minute,
+                                     rendered_hand_angles_.second};
+        for(int32_t i = 0; i < 3; ++i) {
+            if(targets[i] == rendered[i]) continue;
+            add_damage_area(rendered_hand_areas_[i]);
+            const lv_area_t new_area = clock_hand_area(hands[i], static_cast<int32_t>(targets[i]), sine_);
+            add_damage_area(new_area);
+            rendered_hand_areas_[i] = new_area;
+            if(i == 0) rendered_hand_angles_.hour = targets[i];
+            else if(i == 1) rendered_hand_angles_.minute = targets[i];
+            else rendered_hand_angles_.second = targets[i];
+        }
     }
 
     if(!damage_any_) {
         performance_.composition_us += clock_monotonic_us() - stage_started_us;
         return;
     }
-    restore_damage();
     performance_.composition_us += clock_monotonic_us() - stage_started_us;
-    redraw_damage();
 
     stage_started_us = clock_monotonic_us();
-    diff_damage();
+    restore_damage();
     performance_.diff_us += clock_monotonic_us() - stage_started_us;
+    redraw_damage();
+
     stage_started_us = clock_monotonic_us();
     submit_dirty();
     performance_.invalidation_us += clock_monotonic_us() - stage_started_us;
@@ -585,26 +669,55 @@ void ClockMode::render_frame()
      * composition instead of queuing another frame on top of that pending
      * invalidation; the next timer tick will render the latest state. */
     if(frame_pending_) return;
-    const int64_t render_started_us = clock_monotonic_us();
-    update_time();
-    compute_gear_angles();
+    if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::StaticOnly) &&
+       diagnostic_static_done_) return;
 
-    if(!frame_valid_ || force_redraw_) {
+    const int64_t render_started_us = clock_monotonic_us();
+    const auto invalidate_full = [&]() {
         int64_t stage_started_us = clock_monotonic_us();
-        compose_full_frame();
-        performance_.composition_us += clock_monotonic_us() - stage_started_us;
         const lv_area_t full_area{0, 0, kWidth - 1, kHeight - 1};
-        stage_started_us = clock_monotonic_us();
         frame_pending_ = true;
+        force_redraw_ = false;
         lv_obj_invalidate_area(image_, &full_area);
         performance_.invalidation_us += clock_monotonic_us() - stage_started_us;
         performance_.dirty_pixels += static_cast<uint64_t>(kWidth) * kHeight;
         performance_.dirty_rectangles += 1;
         ++performance_.full_invalidations;
+    };
+    /* RefreshOnly must never invalidate an uninitialized placeholder. The
+     * first valid frame is composed procedurally before refresh isolation. */
+    if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::RefreshOnly) && frame_valid_) {
+        invalidate_full();
+        const int64_t render_finished_us = clock_monotonic_us();
+        performance_.render_us += render_finished_us - render_started_us;
+        ++performance_.rendered_frames;
+        maybe_report_performance(render_finished_us);
+        return;
+    }
+
+    update_time();
+    compute_balance_angle();
+    if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::GearsOnly) ||
+       diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::StaticOnly)) {
+        hand_angles_ = rendered_hand_angles_;
+        balance_angle_ = rendered_balance_angle_;
+    }
+    else if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::HandsOnly)) {
+        balance_angle_ = rendered_balance_angle_;
+    }
+
+    const bool full_redraw = !frame_valid_ || force_redraw_;
+    if(full_redraw) {
+        int64_t stage_started_us = clock_monotonic_us();
+        compose_full_frame();
+        performance_.composition_us += clock_monotonic_us() - stage_started_us;
+        invalidate_full();
     }
     else {
-        compose_local_frame();
+        compose_local_frame(default_gear_delta_source());
     }
+    if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::StaticOnly))
+        diagnostic_static_done_ = true;
     const int64_t render_finished_us = clock_monotonic_us();
     performance_.render_us += render_finished_us - render_started_us;
     ++performance_.rendered_frames;
@@ -862,13 +975,16 @@ void ClockMode::maybe_report_performance(int64_t now_us)
     const uint64_t dirty_px = frames == 0 ? 0 : p.dirty_pixels / frames;
     const uint64_t rects = frames == 0 ? 0 : p.dirty_rectangles / frames;
     const uint64_t flush_bytes = p.flush_bytes;
+    const uint64_t delta_bytes = p.gear_delta_bytes;
+    const uint64_t delta_tiles = p.gear_delta_tiles;
     char report[1024];
     std::snprintf(report, sizeof(report),
                   "perf fps=%llu render_fps=%llu refresh_fps=%llu render_us=%llu refresh_us=%llu "
                   "cpu_us=%llu other_us=%llu compose_us=%llu sprite_us=%llu hand_us=%llu "
                   "diff_us=%llu invalid_us=%llu flush_avg_us=%llu flush_max_us=%llu "
                   "flush_total_us=%llu flush_n=%llu flush_callback_pct=%llu%% changed_px=%llu "
-                  "dirty_px=%llu rects=%llu flush_payload_bytes=%llu full=%llu/%llu",
+                  "dirty_px=%llu rects=%llu flush_payload_bytes=%llu full=%llu/%llu "
+                  "delta_bytes=%llu delta_tiles=%llu",
                   static_cast<unsigned long long>(fps), static_cast<unsigned long long>(render_fps),
                   static_cast<unsigned long long>(refresh_fps), static_cast<unsigned long long>(render_us),
                   static_cast<unsigned long long>(refresh_us), static_cast<unsigned long long>(cpu_us),
@@ -882,7 +998,9 @@ void ClockMode::maybe_report_performance(int64_t now_us)
                   static_cast<unsigned long long>(changed_px), static_cast<unsigned long long>(dirty_px),
                   static_cast<unsigned long long>(rects), static_cast<unsigned long long>(flush_bytes),
                   static_cast<unsigned long long>(p.full_invalidations),
-                  static_cast<unsigned long long>(p.full_flushes));
+                  static_cast<unsigned long long>(p.full_flushes),
+                  static_cast<unsigned long long>(delta_bytes),
+                  static_cast<unsigned long long>(delta_tiles));
 #ifdef ESP_PLATFORM
     ESP_LOGI(kClockDiagnosticTag, "%s", report);
 #else
@@ -1004,13 +1122,17 @@ void ClockMode::advance_timer(uint32_t elapsed_ms)
     timer_remainder_us_ += clamped_ms * 1000u;
     uint32_t steps = 0;
     while(timer_remainder_us_ >= kAnimationStepUs) {
-        movement_angle_ = (movement_angle_ + kMasterStep) & (kClockFullTurn - 1);
+        /* Use an exact 360-step mechanical cycle. The previous truncated
+         * increment accumulated a small phase error and prevented a short,
+         * repeatable build-time animation strip. */
+        movement_step_ = (movement_step_ + 1) % kClockGearAnimationTicks;
+        movement_angle_ = movement_step_ * kClockFullTurn / kClockGearAnimationTicks;
         balance_phase_ = (balance_phase_ + kBalanceStep) & (kClockFullTurn - 1);
         timer_remainder_us_ -= kAnimationStepUs;
         ++steps;
     }
     if(steps != 0) {
-        ++tick_count_;
+        tick_count_ += steps;
         render_frame();
     }
 }

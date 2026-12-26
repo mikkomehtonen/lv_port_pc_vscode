@@ -16,6 +16,8 @@ constexpr int32_t kClockMovementRadius = 128;
 constexpr int32_t kClockAngleBits = 16;
 constexpr uint32_t kClockFullTurn = 1u << kClockAngleBits;
 constexpr int32_t kClockSineCount = 2048;
+constexpr uint32_t kClockGearAnimationFrames = 180;
+constexpr uint32_t kClockGearAnimationTicks = kClockGearAnimationFrames * 2;
 
 /* Runtime redraws are clipped to these small, disjoint tiles. The mask is one
  * byte per tile; it is metadata, not another framebuffer. */
@@ -60,7 +62,22 @@ struct ClockSprite {
 struct ClockOverlayPixel {
     int16_t x;
     int16_t y;
-    uint16_t color;
+    uint32_t first_operation;
+    uint32_t operation_count;
+};
+
+using ClockOverlayRecorder = void (*)(int32_t x, int32_t y, uint32_t rgba,
+                                      void * user_data);
+
+/* Optional output conversion and change tracking for direct frame composition.
+ * The procedural asset generator leaves this null unless it is collecting the
+ * cached overlay operations. */
+struct ClockFrameOutput {
+    bool swapped = false;
+    uint8_t * changed_tiles = nullptr;
+    uint64_t * changed_pixels = nullptr;
+    ClockOverlayRecorder overlay_recorder = nullptr;
+    void * overlay_recorder_user_data = nullptr;
 };
 
 enum class ClockHand : uint8_t {
@@ -75,12 +92,18 @@ std::size_t clock_sprite_storage_bytes();
 /* Build all rotating artwork into caller-owned storage. No allocation is done. */
 bool clock_build_sprites(uint32_t * storage, ClockSprite * gears, ClockSprite * balance);
 
+/* Shared mechanical phases keep procedural renders and generated animation
+ * frames on exactly the same gear train. */
+void clock_gear_phases(int32_t * zero_angles, int32_t * offsets);
+void clock_gear_angles(uint32_t movement_angle, const int32_t * offsets, uint32_t * angles);
+
 /* Draw a rotated sprite with nearest-neighbour sampling. The sine table has
  * 2048 Q15 entries and angles use a 65536-unit full turn. */
 void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t center_x,
                        int32_t center_y, int32_t angle, const int16_t * sine,
                        int32_t clip_radius = kClockMovementRadius,
-                       const uint8_t * damage_mask = nullptr);
+                       const uint8_t * damage_mask = nullptr,
+                       ClockFrameOutput * output = nullptr);
 
 /* Mark tiles whose rotated source pixel changes between two poses. The return
  * value also stays true when this sprite overlaps an already damaged tile. */
@@ -91,18 +114,29 @@ bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t c
 /* Draw the fixed chapter ring, Roman numerals, minute track and bezel. */
 void render_clock_scene(uint16_t * pixels);
 
-/* Draw fixed bridges, bearings, screws and ruby jewels over the moving gears. */
-void draw_clock_overlays(uint16_t * pixels);
+/* Draw fixed bridges, bearings, screws and ruby jewels over the moving gears.
+ * An output recorder captures the exact color/alpha operations for the asset
+ * generator without changing the procedural rendering result. */
+void draw_clock_overlays(uint16_t * pixels, ClockFrameOutput * output = nullptr);
+
+/* Replay cached overlay operations above the balance wheel. A damage mask can
+ * limit this to the tiles being recomposed without changing compositing order. */
+void clock_blit_overlays(uint16_t * frame, const ClockOverlayPixel * pixels,
+                         std::size_t count, const uint32_t * operations,
+                         const uint8_t * damage_mask = nullptr,
+                         ClockFrameOutput * output = nullptr);
 
 /* Return the tight bounds of one hand, including its shadow. */
 lv_area_t clock_hand_area(ClockHand hand, int32_t angle, const int16_t * sine);
 
 /* Draw one hand and return its tight dirty bounds, including its shadow. */
 lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
-                          const int16_t * sine, const uint8_t * damage_mask = nullptr);
+                          const int16_t * sine, const uint8_t * damage_mask = nullptr,
+                          ClockFrameOutput * output = nullptr);
 
 /* The central bearing is above all three hands. */
-void clock_draw_hub(uint16_t * frame, const uint8_t * damage_mask = nullptr);
+void clock_draw_hub(uint16_t * frame, const uint8_t * damage_mask = nullptr,
+                    ClockFrameOutput * output = nullptr);
 
 lv_area_t clock_hub_area();
 lv_area_t clock_gear_area(int32_t index);
