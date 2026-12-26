@@ -135,7 +135,8 @@ add_executable(${PROJECT_NAME}
   src/basalt_http.cpp
   src/speedometer.cpp
   src/clock.cpp
-  src/clock_scene.cpp)
+  src/clock_scene.cpp
+  src/clock_assets.cpp)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${X11_INCLUDE_DIR})
 target_link_libraries(${PROJECT_NAME} PRIVATE lvgl ${DEMO_LIBS} ${UI_LIB} ${BACKEND_LIBS} ${X11_SHAPE_LIBS})
 
@@ -201,6 +202,29 @@ add_custom_target(check_instrument_background
   COMMAND $<TARGET_FILE:instrument_background_generator> --check ${CMAKE_SOURCE_DIR}/src/instrument_background.cpp
   DEPENDS instrument_background_generator src/instrument_scene.cpp src/instrument_scene.h
           src/instrument_background.h src/scene.h src/radar360_config.h
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+# The clock keeps its procedural renderer as the asset generator's source of
+# truth. The firmware and simulator copy the resulting read-only assets instead
+# of repeating the expensive dial and sprite construction during view creation.
+add_executable(clock_assets_generator EXCLUDE_FROM_ALL
+  tools/generate_clock_assets.cpp
+  src/clock_scene.cpp)
+target_include_directories(clock_assets_generator PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(clock_assets_generator PRIVATE lvgl)
+
+add_custom_target(generate_clock_assets
+  COMMAND $<TARGET_FILE:clock_assets_generator> ${CMAKE_SOURCE_DIR}/src/clock_assets.cpp
+  DEPENDS clock_assets_generator tools/generate_clock_assets.cpp src/clock_scene.cpp
+          src/clock_scene.h src/clock_assets.h src/scene.h
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+add_custom_target(check_clock_assets
+  COMMAND $<TARGET_FILE:clock_assets_generator> --check ${CMAKE_SOURCE_DIR}/src/clock_assets.cpp
+  DEPENDS clock_assets_generator tools/generate_clock_assets.cpp src/clock_scene.cpp
+          src/clock_scene.h src/clock_assets.h src/scene.h
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 
@@ -305,6 +329,7 @@ add_executable(clock_tests EXCLUDE_FROM_ALL
   src/app.cpp
   src/clock.cpp
   src/clock_scene.cpp
+  src/clock_assets.cpp
   src/platform.cpp
   src/scene.cpp)
 target_include_directories(clock_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)

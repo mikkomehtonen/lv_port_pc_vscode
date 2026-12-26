@@ -5,6 +5,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include "esphome/components/light/light_state.h"
+#include "esp_system.h"
 #include "esphome/components/lvgl/lvgl_esphome.h"
 
 #include "app.h"
@@ -131,6 +132,7 @@ extern "C" void radar360_update(void)
 void radar360_initialize(void)
 {
     if(started) return;
+    ESP_LOGI(kTag, "ESP32 reset reason: %d", static_cast<int>(esp_reset_reason()));
     if(!configuration_valid) {
         ESP_LOGE(kTag, "Metrics configuration is invalid; views were not started");
         return;

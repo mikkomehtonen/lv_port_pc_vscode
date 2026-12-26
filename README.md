@@ -175,10 +175,12 @@ local IANA timezone, for example `Europe/Helsinki`, or POSIX timezone string,
 for example `EST5EDT,M3.2.0,M11.1.0`, before compiling. Until SNTP provides a
 valid epoch, the hands remain at twelve while the mechanism runs.
 
-The clock targets 30 FPS with two RGB565 framebuffers and pre-rendered rotating
-sprites. Fixed bridge, screw, bearing, and jewel pixels are cached once; the
-animation loop does not allocate. Large buffers use `platform_alloc()` and thus
-PSRAM on ESP32-S3. Inactive views release their timers and rendering resources,
+The clock targets 30 FPS with two RGB565 framebuffers. Its dial, transparent
+rotating sprites, and sparse fixed foreground overlay are generated read-only
+flash assets; only the two large framebuffers use `platform_alloc()` and thus
+PSRAM on ESP32-S3. Each frame composites the moving elements into a scratch
+buffer and copies only changed pixels to the LVGL frame. The animation loop
+does not allocate. Inactive views release their timers and rendering resources,
 and night mode pauses the clock without catching up its mechanism phase.
 
 ### Basalt metrics
@@ -277,6 +279,18 @@ After changing its artwork, regenerate and verify it with:
 cmake --build build --target generate_instrument_background
 cmake --build build --target check_instrument_background
 ```
+
+The clock uses the same checked-in asset convention for its dial, sprite atlas,
+and foreground overlay in `src/clock_assets.cpp`. After changing the clock
+artwork or RGB565 packing, regenerate and verify all three with:
+
+```bash
+cmake --build build --target generate_clock_assets
+cmake --build build --target check_clock_assets
+```
+
+`check_clock_assets` compares the generated source with a fresh procedural
+render, including every sprite and overlay pixel.
 
 Run the deterministic provider and state-transition checks with:
 

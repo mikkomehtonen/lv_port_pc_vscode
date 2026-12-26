@@ -28,7 +28,8 @@ esphome:
   includes:
     # Shared application and color packing. Do not include the simulator
     # main.cpp, hal.c or any SDL backend in this firmware. The ESP32 copies the
-    # checked-in background asset instead of calling the static scene renderer.
+    # checked-in background and clock assets instead of calling static scene
+    # renderers during view creation.
     - ../src/app.cpp
     - ../src/app.h
     - ../src/basalt_http.cpp
@@ -37,6 +38,8 @@ esphome:
     - ../src/basalt_metrics.h
     - ../src/clock.cpp
     - ../src/clock.h
+    - ../src/clock_assets.cpp
+    - ../src/clock_assets.h
     - ../src/clock_scene.cpp
     - ../src/clock_scene.h
     - ../src/background.cpp

@@ -47,7 +47,7 @@ struct ClockSprite {
     uint16_t width = 0;
     uint16_t height = 0;
     uint16_t center = 0;
-    uint32_t * pixels = nullptr;
+    const uint32_t * pixels = nullptr;
 };
 
 struct ClockOverlayPixel {

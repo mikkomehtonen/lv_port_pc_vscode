@@ -9,39 +9,46 @@
 #include <ctime>
 
 #include "platform.h"
+#include "clock_assets.h"
 
 #ifdef ESP_PLATFORM
 #include <sys/time.h>
+#include "esphome/core/log.h"
 #include "esphome/core/time.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
 #endif
 
 namespace winter {
 namespace {
 
+#ifdef ESP_PLATFORM
+constexpr char kClockDiagnosticTag[] = "clock";
+
+void log_clock_memory(const char * stage)
+{
+    ESP_LOGI(kClockDiagnosticTag,
+             "%s: internal heap free=%lu largest=%lu PSRAM free=%lu",
+             stage,
+             static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+             static_cast<unsigned long>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+             static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
+#endif
+
 constexpr double kPi = 3.14159265358979323846;
-constexpr int32_t kInvalidAreaX = 0;
-constexpr int32_t kInvalidAreaY = 0;
-constexpr int32_t kInvalidAreaEnd = -1;
-
-lv_area_t invalid_area()
-{
-    return lv_area_t{kInvalidAreaX, kInvalidAreaY, kInvalidAreaEnd, kInvalidAreaEnd};
-}
-
-bool area_valid(const lv_area_t & area)
-{
-    return area.x1 <= area.x2 && area.y1 <= area.y2;
-}
-
-bool area_contains(const lv_area_t & outer, const lv_area_t & inner)
-{
-    return outer.x1 <= inner.x1 && outer.y1 <= inner.y1 &&
-           outer.x2 >= inner.x2 && outer.y2 >= inner.y2;
-}
 
 int32_t wrap_signed_angle(int32_t angle)
 {
     return static_cast<int32_t>(static_cast<uint32_t>(angle) & (kClockFullTurn - 1));
+}
+
+void set_sprite_layout(ClockSprite & sprite, const uint32_t * pixels, int32_t extent)
+{
+    sprite.width = static_cast<uint16_t>(extent * 2 + 1);
+    sprite.height = sprite.width;
+    sprite.center = static_cast<uint16_t>(extent);
+    sprite.pixels = pixels;
 }
 
 } /* namespace */
@@ -54,19 +61,52 @@ ClockMode::~ClockMode()
 bool ClockMode::create(lv_obj_t * parent)
 {
     if(created_) return true;
+#ifdef ESP_PLATFORM
+    auto log_stage = [](const char * stage, int64_t started_us) {
+        const int64_t elapsed_us = esp_timer_get_time() - started_us;
+        ESP_LOGI(kClockDiagnosticTag, "%s took %lld ms", stage,
+                 static_cast<long long>(elapsed_us / 1000));
+        log_clock_memory(stage);
+    };
+    int64_t stage_started_us = esp_timer_get_time();
+    log_clock_memory("create start");
+#endif
     parent_ = parent;
-    dirty_count_ = 0;
+    reset_dirty();
     timer_remainder_us_ = 0;
     tick_count_ = 0;
     time_valid_ = false;
-    for(lv_area_t & area : drawn_hand_areas_) area = invalid_area();
     initialize_sine();
     initialize_gear_phases();
+#ifdef ESP_PLATFORM
+    log_stage("math initialization", stage_started_us);
+    stage_started_us = esp_timer_get_time();
+#endif
 
-    if(!initialize_scene() || !initialize_sprites() || !build_overlay_pixels()) {
+    if(!initialize_scene()) {
         destroy();
         return false;
     }
+#ifdef ESP_PLATFORM
+    log_stage("scene initialization", stage_started_us);
+    stage_started_us = esp_timer_get_time();
+#endif
+    if(!initialize_sprites()) {
+        destroy();
+        return false;
+    }
+#ifdef ESP_PLATFORM
+    log_stage("sprite initialization", stage_started_us);
+    stage_started_us = esp_timer_get_time();
+#endif
+    if(!build_overlay_pixels()) {
+        destroy();
+        return false;
+    }
+#ifdef ESP_PLATFORM
+    log_stage("overlay initialization", stage_started_us);
+    stage_started_us = esp_timer_get_time();
+#endif
 
     image_ = lv_image_create(parent_);
     if(image_ == nullptr) {
@@ -95,8 +135,15 @@ bool ClockMode::create(lv_obj_t * parent)
         return false;
     }
     created_ = true;
+#ifdef ESP_PLATFORM
+    log_stage("LVGL setup", stage_started_us);
+    stage_started_us = esp_timer_get_time();
+#endif
     last_timer_tick_ = lv_tick_get();
     render_frame();
+#ifdef ESP_PLATFORM
+    log_stage("first render", stage_started_us);
+#endif
     const lv_area_t full_area{0, 0, kWidth - 1, kHeight - 1};
     lv_obj_invalidate_area(image_, &full_area);
     if(suspended_) lv_timer_pause(timer_);
@@ -106,6 +153,8 @@ bool ClockMode::create(lv_obj_t * parent)
 
 bool ClockMode::initialize_scene()
 {
+    static_assert(kFrameBytes == static_cast<int32_t>(kClockBackgroundBytes),
+                  "Clock framebuffer and background asset sizes must match");
     background_ = static_cast<uint16_t *>(platform_alloc(kFrameBytes));
     frame_ = static_cast<uint16_t *>(platform_alloc(kFrameBytes));
     if(background_ == nullptr || frame_ == nullptr) {
@@ -115,42 +164,32 @@ bool ClockMode::initialize_scene()
         frame_ = nullptr;
         return false;
     }
-    render_clock_scene(background_);
+    /* The first render fills the scratch buffer before it is used. */
+    std::memcpy(frame_, kClockBackground, kFrameBytes);
     return true;
 }
 
 bool ClockMode::initialize_sprites()
 {
-    sprite_storage_ = static_cast<uint32_t *>(platform_alloc(clock_sprite_storage_bytes()));
-    if(sprite_storage_ == nullptr) return false;
-    return clock_build_sprites(sprite_storage_, gears_, &balance_sprite_);
+    const std::size_t sprite_bytes = clock_sprite_storage_bytes();
+    if(sprite_bytes % sizeof(uint32_t) != 0 ||
+       kClockSpritePixelCount != sprite_bytes / sizeof(uint32_t)) return false;
+
+    const uint32_t * cursor = kClockSpritePixels;
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        const int32_t extent = kClockGearSpecs[i].teeth + 4;
+        set_sprite_layout(gears_[i], cursor, extent);
+        cursor += gears_[i].width * gears_[i].height;
+    }
+    set_sprite_layout(balance_sprite_, cursor, kClockBalanceRadius + 2);
+    cursor += balance_sprite_.width * balance_sprite_.height;
+    return cursor == kClockSpritePixels + kClockSpritePixelCount;
 }
 
 bool ClockMode::build_overlay_pixels()
 {
-    /* Render the fixed details once into the temporary frame, then retain only
-     * the changed pixels. Replaying this sparse list avoids repeating bridge,
-     * screw and jewel geometry calculations in every animation frame. */
-    std::memcpy(frame_, background_, kFrameBytes);
-    draw_clock_overlays(frame_);
-    std::size_t count = 0;
-    for(int32_t i = 0; i < kWidth * kHeight; ++i) {
-        if(frame_[i] != background_[i]) ++count;
-    }
-    if(count != 0) {
-        overlay_pixels_ = static_cast<ClockOverlayPixel *>(
-            platform_alloc(count * sizeof(ClockOverlayPixel)));
-        if(overlay_pixels_ == nullptr) return false;
-    }
-    std::size_t output = 0;
-    for(int32_t i = 0; i < kWidth * kHeight; ++i) {
-        if(frame_[i] == background_[i]) continue;
-        overlay_pixels_[output].x = static_cast<int16_t>(i % kWidth);
-        overlay_pixels_[output].y = static_cast<int16_t>(i / kWidth);
-        overlay_pixels_[output].color = frame_[i];
-        ++output;
-    }
-    overlay_count_ = count;
+    overlay_pixels_ = kClockOverlayPixels;
+    overlay_count_ = kClockOverlayCount;
     return true;
 }
 
@@ -203,15 +242,13 @@ void ClockMode::destroy()
     }
     platform_free(background_);
     platform_free(frame_);
-    platform_free(sprite_storage_);
-    platform_free(overlay_pixels_);
     background_ = nullptr;
     frame_ = nullptr;
-    sprite_storage_ = nullptr;
+    for(ClockSprite & gear : gears_) gear.pixels = nullptr;
+    balance_sprite_.pixels = nullptr;
     overlay_pixels_ = nullptr;
     overlay_count_ = 0;
-    dirty_count_ = 0;
-    for(lv_area_t & area : drawn_hand_areas_) area = invalid_area();
+    reset_dirty();
     parent_ = nullptr;
     created_ = false;
     suspended_ = false;
@@ -280,60 +317,68 @@ void ClockMode::render_frame()
     if(!created_ || frame_ == nullptr || background_ == nullptr) return;
     update_time();
     compute_gear_angles();
-    std::memcpy(frame_, background_, kFrameBytes);
 
+    /* Compose into the scratch buffer. The LVGL image continues to reference
+     * frame_, so only changed pixels need to be copied to the displayed frame. */
+    std::memcpy(background_, kClockBackground, kFrameBytes);
     for(int32_t i = 0; i < kClockGearCount; ++i) {
         const ClockGearSpec & spec = kClockGearSpecs[i];
-        clock_draw_sprite(frame_, gears_[i], spec.x, spec.y, gear_angles_[i], sine_);
+        clock_draw_sprite(background_, gears_[i], spec.x, spec.y, gear_angles_[i], sine_);
     }
-    clock_draw_sprite(frame_, balance_sprite_, kClockBalanceX, kClockBalanceY,
+    clock_draw_sprite(background_, balance_sprite_, kClockBalanceX, kClockBalanceY,
                       balance_angle_, sine_);
 
     for(std::size_t i = 0; i < overlay_count_; ++i) {
         const ClockOverlayPixel & pixel = overlay_pixels_[i];
-        frame_[pixel.y * kWidth + pixel.x] = pixel.color;
+        background_[pixel.y * kWidth + pixel.x] = pixel.color;
     }
 
     const ClockHand hands[] = {ClockHand::Hour, ClockHand::Minute, ClockHand::Second};
     const uint32_t angles[] = {hand_angles_.hour, hand_angles_.minute, hand_angles_.second};
-    lv_area_t old_areas[3];
-    lv_area_t new_areas[3];
-    for(int32_t i = 0; i < 3; ++i) old_areas[i] = drawn_hand_areas_[i];
     for(int32_t i = 0; i < 3; ++i) {
-        new_areas[i] = clock_draw_hand(frame_, hands[i], static_cast<int32_t>(angles[i]), sine_);
+        clock_draw_hand(background_, hands[i], static_cast<int32_t>(angles[i]), sine_);
     }
-    clock_draw_hub(frame_);
+    clock_draw_hub(background_);
 
-    for(int32_t i = 0; i < 3; ++i) {
-        if(area_valid(old_areas[i])) add_dirty(old_areas[i]);
-        if(area_valid(new_areas[i])) add_dirty(new_areas[i]);
-        drawn_hand_areas_[i] = new_areas[i];
+    reset_dirty();
+    for(int32_t i = 0; i < kWidth * kHeight; ++i) {
+        if(background_[i] == frame_[i]) continue;
+        frame_[i] = background_[i];
+        add_dirty_pixel(i % kWidth, i / kWidth);
     }
-    for(int32_t i = 0; i < kClockGearCount; ++i) add_dirty(clock_gear_area(i));
-    add_dirty(clock_balance_area());
-    add_dirty(clock_hub_area());
     submit_dirty();
 }
 
-void ClockMode::add_dirty(const lv_area_t & area)
+void ClockMode::reset_dirty()
 {
-    if(image_ == nullptr || !area_valid(area)) return;
-    const lv_area_t clipped{
-        std::max<int32_t>(0, area.x1), std::max<int32_t>(0, area.y1),
-        std::min<int32_t>(kWidth - 1, area.x2), std::min<int32_t>(kHeight - 1, area.y2)};
-    if(!area_valid(clipped)) return;
-    for(uint8_t i = 0; i < dirty_count_; ++i) {
-        if(area_contains(dirty_[i], clipped)) return;
-    }
-    if(dirty_count_ < kMaxDirtyAreas) dirty_[dirty_count_++] = clipped;
-    else lv_obj_invalidate_area(image_, &clipped);
+    std::fill_n(dirty_x1_, kDirtyCellCount, kWidth);
+    std::fill_n(dirty_y1_, kDirtyCellCount, kHeight);
+    std::fill_n(dirty_x2_, kDirtyCellCount, -1);
+    std::fill_n(dirty_y2_, kDirtyCellCount, -1);
+}
+
+void ClockMode::add_dirty_pixel(int32_t x, int32_t y)
+{
+    const int32_t index = (y / kDirtyCellSize) * kDirtyCellColumns + x / kDirtyCellSize;
+    dirty_x1_[index] = std::min(dirty_x1_[index], static_cast<int16_t>(x));
+    dirty_y1_[index] = std::min(dirty_y1_[index], static_cast<int16_t>(y));
+    dirty_x2_[index] = std::max(dirty_x2_[index], static_cast<int16_t>(x));
+    dirty_y2_[index] = std::max(dirty_y2_[index], static_cast<int16_t>(y));
 }
 
 void ClockMode::submit_dirty()
 {
-    if(image_ == nullptr) return;
-    for(uint8_t i = 0; i < dirty_count_; ++i) lv_obj_invalidate_area(image_, &dirty_[i]);
-    dirty_count_ = 0;
+    if(image_ != nullptr) {
+        /* Each rectangle is confined to a disjoint grid cell. LVGL therefore
+         * cannot join them into a large rectangle, and the 225-cell grid stays
+         * below the firmware's 320-area invalidation buffer. */
+        for(int32_t i = 0; i < kDirtyCellCount; ++i) {
+            if(dirty_x2_[i] < dirty_x1_[i]) continue;
+            const lv_area_t area{dirty_x1_[i], dirty_y1_[i], dirty_x2_[i], dirty_y2_[i]};
+            lv_obj_invalidate_area(image_, &area);
+        }
+    }
+    reset_dirty();
 }
 
 void ClockMode::advance_timer(uint32_t elapsed_ms)

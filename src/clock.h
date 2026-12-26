@@ -48,17 +48,23 @@ private:
     static constexpr uint32_t kBalanceStep =
         static_cast<uint32_t>((static_cast<uint64_t>(kAnimationStepUs) * kClockFullTurn) /
                               kBalancePeriodUs);
-    static constexpr int32_t kMaxDirtyAreas = 32;
+    static constexpr int32_t kDirtyCellSize = 24;
+    static constexpr int32_t kDirtyCellColumns = (kWidth + kDirtyCellSize - 1) / kDirtyCellSize;
+    static constexpr int32_t kDirtyCellRows = (kHeight + kDirtyCellSize - 1) / kDirtyCellSize;
+    static constexpr int32_t kDirtyCellCount = kDirtyCellColumns * kDirtyCellRows;
+#ifdef LV_INV_BUF_SIZE
+    static_assert(kDirtyCellCount < LV_INV_BUF_SIZE,
+                  "Clock dirty grid must leave room in LVGL's invalidation buffer");
+#endif
 
     lv_obj_t * parent_ = nullptr;
     lv_obj_t * image_ = nullptr;
     lv_timer_t * timer_ = nullptr;
     uint16_t * background_ = nullptr;
     uint16_t * frame_ = nullptr;
-    uint32_t * sprite_storage_ = nullptr;
     ClockSprite gears_[kClockGearCount]{};
     ClockSprite balance_sprite_{};
-    ClockOverlayPixel * overlay_pixels_ = nullptr;
+    const ClockOverlayPixel * overlay_pixels_ = nullptr;
     std::size_t overlay_count_ = 0;
     lv_image_dsc_t image_descriptor_{};
 
@@ -77,9 +83,10 @@ private:
     uint32_t timer_remainder_us_ = 0;
     uint32_t last_timer_tick_ = 0;
     uint32_t tick_count_ = 0;
-    lv_area_t drawn_hand_areas_[3]{};
-    lv_area_t dirty_[kMaxDirtyAreas]{};
-    uint8_t dirty_count_ = 0;
+    int16_t dirty_x1_[kDirtyCellCount]{};
+    int16_t dirty_y1_[kDirtyCellCount]{};
+    int16_t dirty_x2_[kDirtyCellCount]{};
+    int16_t dirty_y2_[kDirtyCellCount]{};
     bool created_ = false;
     bool suspended_ = false;
 
@@ -93,7 +100,8 @@ private:
     void update_time();
     void compute_gear_angles();
     void render_frame();
-    void add_dirty(const lv_area_t & area);
+    void reset_dirty();
+    void add_dirty_pixel(int32_t x, int32_t y);
     void submit_dirty();
     void advance_timer(uint32_t elapsed_ms);
 

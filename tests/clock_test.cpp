@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -118,9 +119,13 @@ void test_render_and_suspension()
     winter::ClockMode clock;
     expect(clock.create(lv_screen_active()), "clock creation failed");
     expect(clock.created_ && clock.timer_ != nullptr && clock.frame_ != nullptr &&
-           clock.background_ != nullptr && clock.sprite_storage_ != nullptr,
+           clock.background_ != nullptr && clock.gears_[0].pixels != nullptr &&
+           clock.balance_sprite_.pixels != nullptr,
            "clock resources were not allocated");
     expect(clock.overlay_count_ > 0, "fixed mechanical details were not cached");
+    expect(std::equal(clock.frame_, clock.frame_ + clock.kWidth * clock.kHeight,
+                      clock.background_),
+           "display frame does not match the composed clock frame");
     expect(timer_count(&clock) == 1, "clock timer was not registered exactly once");
 
     const uint32_t ticks_before = clock.tick_count_;
@@ -129,6 +134,9 @@ void test_render_and_suspension()
     expect(clock.tick_count_ > ticks_before && clock.movement_angle_ != movement_before,
            "visible clock mechanism did not animate");
     const uint64_t animated_hash = frame_hash(clock);
+    expect(std::equal(clock.frame_, clock.frame_ + clock.kWidth * clock.kHeight,
+                      clock.background_),
+           "dirty-pixel update left the display frame out of sync");
 
     clock.set_suspended(true);
     expect(lv_timer_get_paused(clock.timer_), "night suspension did not pause the timer");
@@ -147,8 +155,9 @@ void test_render_and_suspension()
 
     clock.destroy();
     expect(!clock.created_ && clock.timer_ == nullptr && clock.frame_ == nullptr &&
-           clock.background_ == nullptr && clock.sprite_storage_ == nullptr &&
-           clock.overlay_pixels_ == nullptr, "clock destruction retained resources");
+           clock.background_ == nullptr && clock.gears_[0].pixels == nullptr &&
+           clock.balance_sprite_.pixels == nullptr && clock.overlay_pixels_ == nullptr,
+           "clock destruction retained resources");
     expect(timer_count(&clock) == 0, "clock destruction leaked its timer");
     lv_display_delete(display);
     lv_deinit();
