@@ -8,6 +8,7 @@
 
 #include "app.h"
 #include "basalt_metrics.h"
+#include "clock.h"
 #include "hal.h"
 #include "snow_globe.h"
 #include "speedometer.h"
@@ -99,10 +100,11 @@ int main()
 
     static winter::SnowGlobeMode snow_globe;
     static winter::SpeedometerMode speedometer(*selected_metrics);
+    static winter::ClockMode mechanical_clock;
     static winter::Application application;
 
     lv_lock();
-    const bool started = application.start(speedometer, snow_globe, UI_ROUND != 0);
+    const bool started = application.start(speedometer, snow_globe, mechanical_clock, UI_ROUND != 0);
     lv_unlock();
     if(!started) return 1;
     application.set_night_mode_callback(night_mode_changed, display);

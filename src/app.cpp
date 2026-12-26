@@ -21,11 +21,24 @@ void set_round_screen(lv_obj_t * screen)
 
 bool Application::start(DisplayMode & first, DisplayMode & second, bool round_screen)
 {
-    if(mode_ != nullptr || first_ != nullptr || second_ != nullptr ||
+    return start_impl(first, second, nullptr, round_screen);
+}
+
+bool Application::start(DisplayMode & first, DisplayMode & second, DisplayMode & third,
+                        bool round_screen)
+{
+    return start_impl(first, second, &third, round_screen);
+}
+
+bool Application::start_impl(DisplayMode & first, DisplayMode & second, DisplayMode * third,
+                             bool round_screen)
+{
+    if(mode_ != nullptr || first_ != nullptr || second_ != nullptr || third_ != nullptr ||
        screen_ != nullptr || display_ != nullptr) destroy();
 
     first_ = &first;
     second_ = &second;
+    third_ = third;
     mode_ = first_;
     screen_ = lv_screen_active();
     if(screen_ == nullptr) {
@@ -159,6 +172,8 @@ void Application::destroy_impl(bool unregister_display_callbacks, bool unregiste
     if(current != nullptr) current->destroy();
     if(first_ != nullptr && first_ != current) first_->destroy();
     if(second_ != nullptr && second_ != current && second_ != first_) second_->destroy();
+    if(third_ != nullptr && third_ != current && third_ != first_ && third_ != second_)
+        third_->destroy();
 
     if(hit_area_ != nullptr) {
         lv_obj_delete(hit_area_);
@@ -168,6 +183,7 @@ void Application::destroy_impl(bool unregister_display_callbacks, bool unregiste
     mode_ = nullptr;
     first_ = nullptr;
     second_ = nullptr;
+    third_ = nullptr;
     display_ = nullptr;
     screen_ = nullptr;
     screen_callback_registered_ = false;
@@ -240,7 +256,9 @@ bool Application::switch_view()
     if(night_mode_ || mode_ == nullptr || first_ == nullptr || second_ == nullptr || screen_ == nullptr)
         return false;
 
-    DisplayMode * next = mode_ == first_ ? second_ : first_;
+    DisplayMode * next = first_;
+    if(mode_ == first_) next = second_;
+    else if(mode_ == second_) next = third_ != nullptr ? third_ : first_;
     DisplayMode * previous = mode_;
     previous->destroy();
     mode_ = next;

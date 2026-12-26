@@ -133,7 +133,9 @@ add_executable(${PROJECT_NAME}
   src/simulated_metrics.cpp
   src/basalt_metrics.cpp
   src/basalt_http.cpp
-  src/speedometer.cpp)
+  src/speedometer.cpp
+  src/clock.cpp
+  src/clock_scene.cpp)
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} ${X11_INCLUDE_DIR})
 target_link_libraries(${PROJECT_NAME} PRIVATE lvgl ${DEMO_LIBS} ${UI_LIB} ${BACKEND_LIBS} ${X11_SHAPE_LIBS})
 
@@ -295,6 +297,25 @@ endif()
 add_custom_target(check_application
   COMMAND $<TARGET_FILE:application_tests>
   DEPENDS application_tests
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  VERBATIM)
+
+add_executable(clock_tests EXCLUDE_FROM_ALL
+  tests/clock_test.cpp
+  src/app.cpp
+  src/clock.cpp
+  src/clock_scene.cpp
+  src/platform.cpp
+  src/scene.cpp)
+target_include_directories(clock_tests PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(clock_tests PRIVATE lvgl)
+if(NOT WIN32)
+  target_link_libraries(clock_tests PRIVATE m pthread)
+endif()
+
+add_custom_target(check_clock
+  COMMAND $<TARGET_FILE:clock_tests>
+  DEPENDS clock_tests
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   VERBATIM)
 

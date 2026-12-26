@@ -63,6 +63,22 @@ int main()
         expect(application.start(first, second), "restart after display deletion failed");
         application.destroy();
         lv_display_delete(display);
+
+        display = lv_display_create(360, 360);
+        expect(display != nullptr, "third display creation failed");
+        FakeMode first_three;
+        FakeMode second_three;
+        FakeMode third;
+        winter::Application multiple_modes;
+        expect(multiple_modes.start(first_three, second_three, third), "three-mode start failed");
+        expect(multiple_modes.switch_view() && second_three.creates == 1,
+               "three-mode cycle did not select the second view");
+        expect(multiple_modes.switch_view() && third.creates == 1,
+               "three-mode cycle did not select the third view");
+        expect(multiple_modes.switch_view() && first_three.creates == 2,
+               "three-mode cycle did not return to the first view");
+        multiple_modes.destroy();
+        lv_display_delete(display);
         lv_deinit();
         std::cout << "application lifecycle tests passed\n";
         return 0;

@@ -12,6 +12,8 @@ public:
     using NightModeCallback = void (*)(bool night_mode, void * context);
 
     bool start(DisplayMode & first, DisplayMode & second, bool round_screen = true);
+    bool start(DisplayMode & first, DisplayMode & second, DisplayMode & third,
+               bool round_screen = true);
     void press();
     bool switch_view();
     void destroy();
@@ -31,6 +33,7 @@ public:
 private:
     DisplayMode * first_ = nullptr;
     DisplayMode * second_ = nullptr;
+    DisplayMode * third_ = nullptr;
     DisplayMode * mode_ = nullptr;
     lv_display_t * display_ = nullptr;
     lv_obj_t * screen_ = nullptr;
@@ -46,6 +49,8 @@ private:
     NightModeCallback night_mode_callback_ = nullptr;
     void * night_mode_context_ = nullptr;
 
+    bool start_impl(DisplayMode & first, DisplayMode & second, DisplayMode * third,
+                    bool round_screen);
     bool create_hit_area();
     void destroy_impl(bool unregister_display_callbacks, bool unregister_screen_callback);
     void set_night_mode(bool night_mode);

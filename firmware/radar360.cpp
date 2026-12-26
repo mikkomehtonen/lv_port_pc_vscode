@@ -9,6 +9,7 @@
 
 #include "app.h"
 #include "basalt_metrics.h"
+#include "clock.h"
 #include "simulated_metrics.h"
 #include "snow_globe.h"
 #include "speedometer.h"
@@ -23,6 +24,7 @@ winter::BasaltMetricsProvider basalt_metrics;
 winter::MetricsProvider * selected_metrics = &simulated_metrics;
 winter::SnowGlobeMode snow_globe;
 winter::SpeedometerMode speedometer(*selected_metrics);
+winter::ClockMode mechanical_clock;
 bool started = false;
 bool configuration_valid = true;
 esphome::light::LightState * backlight = nullptr;
@@ -136,7 +138,7 @@ void radar360_initialize(void)
 
     /* This boot callback runs after ESPHome's display and LVGL setup.
      * Do not initialize LVGL or create another display here. */
-    if(!application.start(speedometer, snow_globe)) {
+    if(!application.start(speedometer, snow_globe, mechanical_clock)) {
         ESP_LOGE(kTag, "Could not allocate or create the application views");
         return;
     }

@@ -4,7 +4,8 @@ An LVGL-based desktop simulator and ESP32-S3 firmware project for visualizing
 LLM inference throughput. The main view is an analog speedometer for decode
 and prefill token rates, with live Basalt metrics and deterministic simulation.
 It also includes Radar 360 display/input support and a snow-globe Christmas
-view as a fun addition.
+view as a fun addition. A third display mode presents an animated mechanical
+skeleton clock with an exposed gear train and a sweeping seconds hand.
 
 This project is based on [LVGL](https://github.com/lvgl/lvgl) and the
 [LVGL Editor](https://lvgl.io/pro). The desktop simulator runs LVGL in a window
@@ -16,7 +17,7 @@ interface without hardware.
 - `configs/` – the configurations the LVGL Editor turns into `lv_conf.h`
 - `Kconfig` – LVGL's Kconfig plus the UI resolution, read by the LVGL Editor
 - `ui/` – export your UI from the LVGL Editor here
-- `src/` – C++ application, LLM speedometer, Basalt metrics providers, Radar 360 support, and snow-globe view
+- `src/` – C++ application, LLM speedometer, Basalt metrics providers, Radar 360 support, snow-globe and mechanical-clock views
 - `.vscode/` – build, run and debug configuration
 
 ## Get this fork
@@ -129,8 +130,8 @@ only takes effect together with `LV_USE_OS`.
 ## Application views
 
 The application opens on the **LLM inference speedometer**, the main view of
-this project. A medium-length press switches to the snow-globe view, a fun
-Christmas addition described below.
+this project. A medium-length press cycles through the snow-globe view, the
+mechanical skeleton clock, and back to the speedometer.
 
 Release before **1 second** for the existing short-press action, or release after
 **1 second but before 3 seconds** to switch between views. Holding for **3 seconds**
@@ -139,8 +140,8 @@ turns off the backlight, pauses rendering, animations, and Basalt polling withou
 deep sleep or disabling Wi-Fi, ESPHome API, or OTA. Entry and wake gestures are
 consumed so their releases do not trigger another action. A short press in the
 snow globe still starts or extends its storm. Short presses in the speedometer
-are reserved for future use. Switching views destroys the inactive view's timer,
-image, and framebuffers before creating the other view.
+and clock are reserved for future use. Switching views destroys the inactive
+view's timer, image, and framebuffers before creating the other view.
 
 ### LLM inference speedometer
 
@@ -156,6 +157,29 @@ thinking phase is active and remains visibly unlit otherwise.
 For deterministic simulator screenshots with the simulated provider, set
 `RADAR360_METRICS_SCENARIO` to `idle`, `decode`, `prefill`, `both`, `maximum`, or
 `thinking`.
+
+### Mechanical skeleton clock
+
+The clock uses the full circular dial with a dark machined chapter ring, Roman
+numerals, minute markers, brass and bronze gears, polished-steel pinions, fixed
+bridges, screws, bearings, and ruby jewels. Eight gears form two linked trains;
+meshing partners rotate in opposite directions at inverse tooth-count ratios.
+A separate balance wheel oscillates, and the hour, minute, and thin seconds
+hands are continuously synchronized with local time. The seconds hand sweeps
+at the animation rate rather than jumping once per second.
+
+The PC simulator uses the system clock and local timezone. The ESP32 firmware
+uses ESPHome's SNTP system time and the `timezone` substitution in
+`firmware/radar-360.yaml` (currently `Europe/Helsinki`). Set it to the desired
+local IANA timezone, for example `Europe/Helsinki`, or POSIX timezone string,
+for example `EST5EDT,M3.2.0,M11.1.0`, before compiling. Until SNTP provides a
+valid epoch, the hands remain at twelve while the mechanism runs.
+
+The clock targets 30 FPS with two RGB565 framebuffers and pre-rendered rotating
+sprites. Fixed bridge, screw, bearing, and jewel pixels are cached once; the
+animation loop does not allocate. Large buffers use `platform_alloc()` and thus
+PSRAM on ESP32-S3. Inactive views release their timers and rendering resources,
+and night mode pauses the clock without catching up its mechanism phase.
 
 ### Basalt metrics
 

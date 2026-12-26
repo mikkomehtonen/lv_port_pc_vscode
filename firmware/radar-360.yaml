@@ -1,4 +1,4 @@
-# GeekMagic Radar 360 (model RD03, stock firmware id "radar21en"): snow globe and throughput instrument ESPHome config.
+# GeekMagic Radar 360 (model RD03, stock firmware id "radar21en"): snow globe, throughput instrument and mechanical clock ESPHome config.
 # 2.1" round 360x360 panel, GC9B72-compatible controller, 4-wire SPI. ESP32-S3R8, 16 MB flash.
 # ESPHome owns LVGL, the display, input, connectivity and backlight; src/ contains the shared C++ scene.
 #
@@ -14,6 +14,10 @@ substitutions:
   # inference, use the Basalt IPv4 address or a DNS name resolvable by the
   # ESP32 (not a development-PC-only single-label hostname).
   metrics_provider: "basalt"
+  # Local timezone used by the clock view. ESPHome accepts IANA names such as
+  # "Europe/Helsinki" and POSIX strings such as "UTC0" or
+  # "EST5EDT,M3.2.0,M11.1.0". The host simulator uses its system timezone.
+  timezone: "Europe/Helsinki"
   basalt_host: "192.168.10.37"
   basalt_port: 1234
   basalt_poll_interval_ms: 500
@@ -31,6 +35,10 @@ esphome:
     - ../src/basalt_http.h
     - ../src/basalt_metrics.cpp
     - ../src/basalt_metrics.h
+    - ../src/clock.cpp
+    - ../src/clock.h
+    - ../src/clock_scene.cpp
+    - ../src/clock_scene.h
     - ../src/background.cpp
     - ../src/background.h
     - ../src/display_mode.h
@@ -113,6 +121,14 @@ wifi:
     password: !secret fallback_password
 
 captive_portal:
+
+# SNTP supplies the system epoch used by the mechanical clock. ESPTime applies
+# the configured local timezone and DST rules when the hands are sampled.
+time:
+  - platform: sntp
+    id: radar_time
+    timezone: "${timezone}"
+    update_interval: 1h
 
 # Pull in ESP-IDF's HTTP client for the native Basalt worker. The provider
 # uses its own low-priority task and streaming parser; it does not schedule
@@ -221,7 +237,7 @@ lvgl:
   full_refresh: false
   refresh_interval: 33ms
   # A blank page suppresses ESPHome's Hello World demo. The shared C++ views
-  # create the globe or instrument and the application owns the invisible input area.
+  # create the globe, instrument or clock; the application owns the invisible input area.
   pages:
     - id: radar_page
   # GPIO38 is read by the binary sensor below. Its raw press/release events

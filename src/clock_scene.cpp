@@ -1,0 +1,690 @@
+#include "clock_scene.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace winter {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 2.0 * kPi;
+constexpr int32_t kQ15 = 32768;
+
+struct Point {
+    double x;
+    double y;
+};
+
+Color rgb(int r, int g, int b)
+{
+    return Color{static_cast<uint8_t>(std::max(0, std::min(255, r))),
+                 static_cast<uint8_t>(std::max(0, std::min(255, g))),
+                 static_cast<uint8_t>(std::max(0, std::min(255, b)))};
+}
+
+Color adjust(Color value, int amount)
+{
+    return rgb(value.r + amount, value.g + amount, value.b + amount);
+}
+
+Color mix(Color a, Color b, double amount)
+{
+    amount = std::max(0.0, std::min(1.0, amount));
+    return rgb(static_cast<int>(a.r + (static_cast<int>(b.r) - a.r) * amount),
+               static_cast<int>(a.g + (static_cast<int>(b.g) - a.g) * amount),
+               static_cast<int>(a.b + (static_cast<int>(b.b) - a.b) * amount));
+}
+
+uint32_t hash(int x, int y)
+{
+    uint32_t value = static_cast<uint32_t>(x) * 0x9e3779b1u +
+                     static_cast<uint32_t>(y) * 0x85ebca77u + 0x27d4eb2fu;
+    value ^= value >> 16;
+    value *= 0x7feb352du;
+    value ^= value >> 15;
+    value *= 0x846ca68bu;
+    value ^= value >> 16;
+    return value;
+}
+
+Point polar(double radius, double degrees, double center_x = kClockCenterX + 0.5,
+            double center_y = kClockCenterY + 0.5)
+{
+    const double radians = degrees * kPi / 180.0;
+    return Point{center_x + radius * std::cos(radians),
+                 center_y + radius * std::sin(radians)};
+}
+
+Point operator+(Point a, Point b) { return Point{a.x + b.x, a.y + b.y}; }
+Point operator-(Point a, Point b) { return Point{a.x - b.x, a.y - b.y}; }
+Point operator*(Point a, double scale) { return Point{a.x * scale, a.y * scale}; }
+
+lv_area_t clipped_area(double min_x, double min_y, double max_x, double max_y)
+{
+    lv_area_t area;
+    area.x1 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(min_x)));
+    area.y1 = std::max<int32_t>(0, static_cast<int32_t>(std::floor(min_y)));
+    area.x2 = std::min<int32_t>(kClockWidth - 1,
+                                static_cast<int32_t>(std::ceil(max_x)));
+    area.y2 = std::min<int32_t>(kClockHeight - 1,
+                                static_cast<int32_t>(std::ceil(max_y)));
+    return area;
+}
+
+class Canvas {
+public:
+    explicit Canvas(uint16_t * pixels) : pixels_(pixels) {}
+
+    void blend(int x, int y, Color tint, int alpha = 255)
+    {
+        if(pixels_ == nullptr || alpha <= 0 || x < 0 || y < 0 ||
+           x >= kClockWidth || y >= kClockHeight) return;
+        const double dx = x + 0.5 - kClockCenterX;
+        const double dy = y + 0.5 - kClockCenterY;
+        if(dx * dx + dy * dy > 180.0 * 180.0) return;
+        alpha = std::min(255, alpha);
+        blend_pixel(&pixels_[y * kClockWidth + x], tint, static_cast<uint8_t>(alpha));
+    }
+
+    void circle(double cx, double cy, double radius, Color tint, int alpha = 255)
+    {
+        const int extent = static_cast<int>(std::ceil(radius + 1.0));
+        for(int y = std::max(0, static_cast<int>(std::floor(cy)) - extent);
+            y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
+            for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
+                x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
+                const double distance = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+                const double coverage = std::max(0.0, std::min(1.0, radius + 0.5 - distance));
+                blend(x, y, tint, static_cast<int>(alpha * coverage));
+            }
+        }
+    }
+
+    void ring(double cx, double cy, double radius, double width, Color tint, int alpha = 255)
+    {
+        const int extent = static_cast<int>(std::ceil(radius + width * 0.5 + 1.0));
+        for(int y = std::max(0, static_cast<int>(std::floor(cy)) - extent);
+            y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
+            for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
+                x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
+                const double distance = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+                const double coverage = std::max(0.0, std::min(1.0,
+                    width * 0.5 + 0.5 - std::fabs(distance - radius)));
+                blend(x, y, tint, static_cast<int>(alpha * coverage));
+            }
+        }
+    }
+
+    void metal_ring(double cx, double cy, double radius, double width,
+                    Color dark, Color light)
+    {
+        const int extent = static_cast<int>(std::ceil(radius + width * 0.5 + 1.0));
+        for(int y = std::max(0, static_cast<int>(std::floor(cy)) - extent);
+            y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
+            for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
+                x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
+                const double dx = x + 0.5 - cx;
+                const double dy = y + 0.5 - cy;
+                const double distance = std::hypot(dx, dy);
+                if(distance < 0.001) continue;
+                const double coverage = std::max(0.0, std::min(1.0,
+                    width * 0.5 + 0.5 - std::fabs(distance - radius)));
+                if(coverage <= 0.0) continue;
+                const double illumination = std::max(0.0, std::min(1.0,
+                    0.50 - 0.30 * dx / distance - 0.42 * dy / distance));
+                Color tint = mix(dark, light, illumination);
+                tint = adjust(tint, static_cast<int>(hash(x, y) & 3u) - 1);
+                blend(x, y, tint, static_cast<int>(255.0 * coverage));
+            }
+        }
+    }
+
+    void line(Point a, Point b, double width, Color tint, int alpha = 255)
+    {
+        const double dx = b.x - a.x;
+        const double dy = b.y - a.y;
+        const double length_squared = dx * dx + dy * dy;
+        const int pad = static_cast<int>(std::ceil(width * 0.5 + 2.0));
+        const int min_x = std::max(0, static_cast<int>(std::floor(std::min(a.x, b.x))) - pad);
+        const int max_x = std::min<int>(kClockWidth - 1,
+                                   static_cast<int>(std::ceil(std::max(a.x, b.x))) + pad);
+        const int min_y = std::max(0, static_cast<int>(std::floor(std::min(a.y, b.y))) - pad);
+        const int max_y = std::min<int>(kClockHeight - 1,
+                                   static_cast<int>(std::ceil(std::max(a.y, b.y))) + pad);
+        for(int y = min_y; y <= max_y; ++y) {
+            for(int x = min_x; x <= max_x; ++x) {
+                double t = 0.0;
+                if(length_squared > 0.0) {
+                    t = ((x + 0.5 - a.x) * dx + (y + 0.5 - a.y) * dy) / length_squared;
+                    t = std::max(0.0, std::min(1.0, t));
+                }
+                const double nearest_x = a.x + t * dx;
+                const double nearest_y = a.y + t * dy;
+                const double distance = std::hypot(x + 0.5 - nearest_x, y + 0.5 - nearest_y);
+                const double coverage = std::max(0.0, std::min(1.0,
+                    width * 0.5 + 0.5 - distance));
+                blend(x, y, tint, static_cast<int>(alpha * coverage));
+            }
+        }
+    }
+
+private:
+    uint16_t * pixels_;
+};
+
+void draw_screw(Canvas & canvas, double x, double y, double radius = 4.0)
+{
+    canvas.circle(x + 1.0, y + 1.5, radius + 1.0, rgb(0, 3, 5), 170);
+    canvas.circle(x, y, radius, rgb(30, 38, 43), 255);
+    canvas.ring(x, y, radius - 0.8, 1.2, rgb(157, 169, 171), 245);
+    canvas.circle(x, y, radius - 1.8, rgb(74, 86, 91), 255);
+    canvas.line(Point{x - radius * 0.65, y + radius * 0.35},
+                Point{x + radius * 0.65, y - radius * 0.35}, 1.0,
+                rgb(8, 13, 16), 240);
+    canvas.line(Point{x - radius * 0.55, y + radius * 0.15},
+                Point{x + radius * 0.55, y - radius * 0.55}, 0.45,
+                rgb(192, 201, 199), 170);
+}
+
+void draw_roman_glyph(Canvas & canvas, char glyph, double x, double y,
+                      Color tint, int alpha)
+{
+    const double w = 8.0;
+    const double h = 14.0;
+    if(glyph == 'I') {
+        canvas.line(Point{x + w * 0.5, y}, Point{x + w * 0.5, y + h}, 1.8, tint, alpha);
+        canvas.line(Point{x + 1.0, y}, Point{x + w - 1.0, y}, 1.2, tint, alpha);
+        canvas.line(Point{x + 1.0, y + h}, Point{x + w - 1.0, y + h}, 1.2, tint, alpha);
+    }
+    else if(glyph == 'V') {
+        canvas.line(Point{x, y}, Point{x + w * 0.5, y + h}, 1.8, tint, alpha);
+        canvas.line(Point{x + w * 0.5, y + h}, Point{x + w, y}, 1.8, tint, alpha);
+    }
+    else if(glyph == 'X') {
+        canvas.line(Point{x, y}, Point{x + w, y + h}, 1.8, tint, alpha);
+        canvas.line(Point{x + w, y}, Point{x, y + h}, 1.8, tint, alpha);
+    }
+}
+
+void draw_roman(Canvas & canvas, const char * text, double center_x, double center_y)
+{
+    int count = 0;
+    while(text[count] != '\0') ++count;
+    const double width = count * 10.0 - 2.0;
+    const double x = center_x - width * 0.5;
+    const double y = center_y - 7.0;
+    for(int pass = 0; pass < 2; ++pass) {
+        const double offset = pass == 0 ? 1.0 : 0.0;
+        const Color tint = pass == 0 ? rgb(2, 5, 7) : rgb(211, 184, 126);
+        const int alpha = pass == 0 ? 190 : 245;
+        for(int i = 0; i < count; ++i) {
+            draw_roman_glyph(canvas, text[i], x + i * 10.0 + offset,
+                             y + offset, tint, alpha);
+        }
+    }
+}
+
+void draw_bridge(Canvas & canvas, Point a, Point b, bool brass = false)
+{
+    const Point shadow{2.0, 3.0};
+    canvas.line(a + shadow, b + shadow, 9.0, rgb(0, 3, 5), 165);
+    canvas.line(a, b, 8.0, rgb(20, 26, 29), 255);
+    canvas.line(a, b, 5.0, brass ? rgb(112, 77, 38) : rgb(72, 87, 95), 255);
+    canvas.line(a + Point{-1.0, -1.0}, b + Point{-1.0, -1.0}, 1.2,
+                brass ? rgb(190, 145, 79) : rgb(157, 174, 178), 210);
+    canvas.circle(a.x, a.y, 5.0, rgb(24, 31, 35), 255);
+    canvas.circle(b.x, b.y, 5.0, rgb(24, 31, 35), 255);
+}
+
+/* Keep the ruby highlight separate from the dark chaton so it remains visible
+ * at the small sizes used on the 360px panel. */
+void draw_ruby(Canvas & canvas, double x, double y, double radius)
+{
+    canvas.circle(x, y, radius, rgb(74, 10, 24), 255);
+    canvas.circle(x, y, radius * 0.78, rgb(166, 30, 60), 255);
+    canvas.circle(x - radius * 0.25, y - radius * 0.25,
+                  std::max(0.8, radius * 0.25), rgb(244, 168, 174), 235);
+}
+
+void draw_bearing_with_ruby(Canvas & canvas, double x, double y, double radius = 8.0)
+{
+    canvas.circle(x + 1.0, y + 2.0, radius + 1.0, rgb(0, 2, 4), 180);
+    canvas.circle(x, y, radius, rgb(31, 39, 43), 255);
+    canvas.metal_ring(x, y, radius - 1.0, 1.8, rgb(43, 52, 56), rgb(193, 202, 199));
+    canvas.circle(x, y, radius - 2.7, rgb(9, 14, 17), 255);
+    canvas.ring(x, y, radius - 3.0, 1.1, rgb(190, 145, 72), 245);
+    draw_ruby(canvas, x, y, radius * 0.48);
+}
+
+struct SpriteParams {
+    int32_t outer;
+    int32_t root;
+    int32_t inner;
+    int32_t hub;
+    int32_t teeth;
+    int32_t spokes;
+    uint8_t finish;
+    bool balance;
+};
+
+struct SpriteSample {
+    bool inside = false;
+    Color color{};
+};
+
+void finish_colors(uint8_t finish, Color & dark, Color & base, Color & light)
+{
+    if(finish == 1) {
+        dark = rgb(70, 42, 27);
+        base = rgb(151, 94, 52);
+        light = rgb(222, 163, 103);
+    }
+    else if(finish == 2) {
+        dark = rgb(48, 61, 70);
+        base = rgb(137, 154, 164);
+        light = rgb(222, 232, 232);
+    }
+    else {
+        dark = rgb(83, 56, 25);
+        base = rgb(181, 134, 60);
+        light = rgb(244, 211, 143);
+    }
+}
+
+Color metal_color(uint8_t finish, double illumination)
+{
+    Color dark{};
+    Color base{};
+    Color light{};
+    finish_colors(finish, dark, base, light);
+    illumination = std::max(0.0, std::min(1.0, illumination));
+    if(illumination < 0.5) return mix(dark, base, illumination * 2.0);
+    return mix(base, light, (illumination - 0.5) * 2.0);
+}
+
+SpriteSample sample_sprite(const SpriteParams & params, double dx, double dy)
+{
+    const double radius = std::hypot(dx, dy);
+    if(radius > params.outer) return SpriteSample{};
+    const double angle = radius > 0.001 ? std::atan2(dy, dx) : 0.0;
+    bool inside = radius >= params.inner || radius <= params.hub;
+    double spoke_distance = 0.0;
+    double spoke_width = 0.0;
+    if(!inside && radius < params.inner) {
+        const double phase = params.spokes * (angle + kPi) / kTwoPi;
+        const double fraction = phase - std::floor(phase);
+        const double distance = std::min(fraction, 1.0 - fraction);
+        spoke_distance = distance * kTwoPi * radius / params.spokes;
+        const double taper = (radius - params.hub) /
+                             std::max(1.0, static_cast<double>(params.inner - params.hub));
+        spoke_width = 1.0 + params.teeth / 35.0 + taper * 0.8;
+        inside = spoke_distance <= spoke_width;
+    }
+    if(!inside) return SpriteSample{};
+
+    if(!params.balance && radius > params.root) {
+        const double phase = params.teeth * (angle + kPi) / kTwoPi;
+        const double fraction = phase - std::floor(phase);
+        const double distance = std::min(fraction, 1.0 - fraction);
+        const double pitch = kTwoPi * radius / params.teeth;
+        const double radial = (radius - params.root) /
+                              std::max(1.0, static_cast<double>(params.outer - params.root));
+        const double half_width = (0.30 - 0.12 * radial) * pitch;
+        if(distance * pitch > half_width) return SpriteSample{};
+    }
+
+    const double directional = radius > 0.001 ?
+        (-dx * 0.42 - dy * 0.58) / radius : 0.0;
+    double illumination = 0.52 + 0.28 * directional +
+                          0.20 * (1.0 - radius / params.outer);
+    if(!params.balance && radius > params.root) illumination += 0.10;
+    if(std::fabs(radius - params.inner) < 0.75 ||
+       (!params.balance && std::fabs(radius - params.root) < 0.55)) illumination -= 0.17;
+    if(radius > params.outer - 1.0) illumination += 0.16;
+    if(spoke_width > 0.0 && spoke_distance < spoke_width * 0.32) illumination += 0.13;
+    Color color = metal_color(params.finish, illumination);
+
+    if(params.balance) {
+        /* Four timing screws rotate with the balance rim. */
+        for(int i = 0; i < 4; ++i) {
+            const double a = i * kPi * 0.5;
+            const double sx = std::cos(a) * (params.outer - 2.5);
+            const double sy = std::sin(a) * (params.outer - 2.5);
+            if(std::hypot(dx - sx, dy - sy) < 2.0) {
+                color = metal_color(2, 0.72);
+                if(std::hypot(dx - sx + 0.6, dy - sy + 0.6) < 0.8)
+                    color = rgb(222, 229, 224);
+            }
+        }
+    }
+    return SpriteSample{true, color};
+}
+
+void build_sprite(uint32_t * destination, ClockSprite & sprite, const SpriteParams & params)
+{
+    const int32_t margin = 2;
+    const int32_t extent = params.outer + margin;
+    sprite.width = static_cast<uint16_t>(extent * 2 + 1);
+    sprite.height = sprite.width;
+    sprite.center = static_cast<uint16_t>(extent);
+    sprite.pixels = destination;
+    for(int32_t y = 0; y < sprite.height; ++y) {
+        for(int32_t x = 0; x < sprite.width; ++x) {
+            uint32_t red = 0;
+            uint32_t green = 0;
+            uint32_t blue = 0;
+            uint32_t covered = 0;
+            for(int32_t sy = 0; sy < 2; ++sy) {
+                for(int32_t sx = 0; sx < 2; ++sx) {
+                    const double dx = x - sprite.center + (sx == 0 ? -0.25 : 0.25);
+                    const double dy = y - sprite.center + (sy == 0 ? -0.25 : 0.25);
+                    const SpriteSample sample = sample_sprite(params, dx, dy);
+                    if(!sample.inside) continue;
+                    red += sample.color.r;
+                    green += sample.color.g;
+                    blue += sample.color.b;
+                    ++covered;
+                }
+            }
+            const uint8_t alpha = static_cast<uint8_t>(covered * 255 / 4);
+            Color average{};
+            if(covered != 0) {
+                average = rgb(static_cast<int>(red / covered),
+                              static_cast<int>(green / covered),
+                              static_cast<int>(blue / covered));
+            }
+            destination[y * sprite.width + x] =
+                (static_cast<uint32_t>(alpha) << 24) | pack_color(average);
+        }
+    }
+}
+
+SpriteParams gear_params(const ClockGearSpec & spec)
+{
+    const int32_t root = spec.teeth - 2;
+    return SpriteParams{spec.teeth + 2, root, root - 5,
+                        std::max<int32_t>(4, static_cast<int32_t>(spec.teeth * 0.27)),
+                        spec.teeth, spec.teeth >= 40 ? 6 : (spec.teeth >= 28 ? 5 : 4),
+                        spec.finish, false};
+}
+
+SpriteParams balance_params()
+{
+    return SpriteParams{kClockBalanceRadius, kClockBalanceRadius,
+                        kClockBalanceRadius - 5, 5, 0, 3, 2, true};
+}
+
+Point hand_direction(int32_t angle, const int16_t * sine)
+{
+    const uint32_t wrapped = static_cast<uint32_t>(angle) & (kClockFullTurn - 1);
+    const int32_t index = static_cast<int32_t>(wrapped >> 5) & (kClockSineCount - 1);
+    /* sine(a + 90 degrees) is cosine(a). */
+    const int32_t cosine_index = (index + kClockSineCount / 4) & (kClockSineCount - 1);
+    return Point{static_cast<double>(sine[index]) / 32767.0,
+                 -static_cast<double>(sine[cosine_index]) / 32767.0};
+}
+
+Point hand_perpendicular(int32_t angle, const int16_t * sine)
+{
+    const Point direction = hand_direction(angle, sine);
+    return Point{-direction.y, direction.x};
+}
+
+} /* namespace */
+
+std::size_t clock_sprite_storage_bytes()
+{
+    std::size_t pixels = 0;
+    for(const ClockGearSpec & spec : kClockGearSpecs) {
+        const int32_t extent = spec.teeth + 4;
+        pixels += static_cast<std::size_t>(extent * 2 + 1) *
+                  static_cast<std::size_t>(extent * 2 + 1);
+    }
+    const int32_t balance_extent = kClockBalanceRadius + 2;
+    pixels += static_cast<std::size_t>(balance_extent * 2 + 1) *
+              static_cast<std::size_t>(balance_extent * 2 + 1);
+    return pixels * sizeof(uint32_t);
+}
+
+bool clock_build_sprites(uint32_t * storage, ClockSprite * gears, ClockSprite * balance)
+{
+    if(storage == nullptr || gears == nullptr || balance == nullptr) return false;
+    uint32_t * cursor = storage;
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        build_sprite(cursor, gears[i], gear_params(kClockGearSpecs[i]));
+        cursor += gears[i].width * gears[i].height;
+    }
+    build_sprite(cursor, *balance, balance_params());
+    return true;
+}
+
+void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t center_x,
+                       int32_t center_y, int32_t angle, const int16_t * sine,
+                       int32_t clip_radius)
+{
+    if(frame == nullptr || sprite.pixels == nullptr || sine == nullptr) return;
+    const uint32_t wrapped = static_cast<uint32_t>(angle) & (kClockFullTurn - 1);
+    const int32_t index = static_cast<int32_t>(wrapped >> 5) & (kClockSineCount - 1);
+    /* sine(a + 90 degrees) is cosine(a). */
+    const int32_t cosine_index = (index + kClockSineCount / 4) & (kClockSineCount - 1);
+    const int32_t sine_value = sine[index];
+    const int32_t cosine_value = sine[cosine_index];
+    const int32_t extent = sprite.center;
+    for(int32_t y = center_y - extent; y <= center_y + extent; ++y) {
+        if(y < 0 || y >= kClockHeight) continue;
+        const int32_t dy = y - center_y;
+        for(int32_t x = center_x - extent; x <= center_x + extent; ++x) {
+            if(x < 0 || x >= kClockWidth) continue;
+            const int32_t dx = x - center_x;
+            const int32_t clip_dx = x + 0.5 - kClockCenterX;
+            const int32_t clip_dy = y + 0.5 - kClockCenterY;
+            if(clip_dx * clip_dx + clip_dy * clip_dy > clip_radius * clip_radius) continue;
+            if(dx * dx + dy * dy > extent * extent) continue;
+            const int32_t source_x = sprite.center +
+                ((cosine_value * dx + sine_value * dy) >> 15);
+            const int32_t source_y = sprite.center +
+                ((-sine_value * dx + cosine_value * dy) >> 15);
+            if(source_x < 0 || source_y < 0 || source_x >= sprite.width ||
+               source_y >= sprite.height) continue;
+            const uint32_t pixel = sprite.pixels[source_y * sprite.width + source_x];
+            const uint8_t alpha = static_cast<uint8_t>(pixel >> 24);
+            if(alpha == 0) continue;
+            const uint16_t color = static_cast<uint16_t>(pixel);
+            if(alpha == 255) frame[y * kClockWidth + x] = color;
+            else blend_pixel(&frame[y * kClockWidth + x], unpack_color(color), alpha);
+        }
+    }
+}
+
+void render_clock_scene(uint16_t * pixels)
+{
+    if(pixels == nullptr) return;
+    Canvas canvas(pixels);
+    for(int y = 0; y < kClockHeight; ++y) {
+        for(int x = 0; x < kClockWidth; ++x) {
+            const double dx = x + 0.5 - kClockCenterX;
+            const double dy = y + 0.5 - kClockCenterY;
+            const double distance = std::hypot(dx, dy);
+            if(distance > 180.0) {
+                pixels[y * kClockWidth + x] = pack_color(rgb(2, 5, 8));
+                continue;
+            }
+            const double radial = std::min(1.0, distance / 180.0);
+            Color base = mix(rgb(20, 27, 33), rgb(3, 7, 10), radial);
+            const double directional = std::max(0.0, (-dx * 0.35 - dy * 0.55) / 180.0) *
+                                       (1.0 - radial);
+            base = adjust(base, static_cast<int>(directional * 10.0));
+            const int ordered = ((x & 3) + ((y & 3) << 1)) % 4 - 1;
+            const int brush = (static_cast<int>(hash(0, y) & 7u) - 3) / 3;
+            base = adjust(base, ordered + brush);
+            const double coverage = std::max(0.0, std::min(1.0, 180.5 - distance));
+            canvas.blend(x, y, base, static_cast<int>(255.0 * coverage));
+        }
+    }
+
+    /* A dark chapter annulus with separately machined inner and outer rims. */
+    canvas.ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 145.0, 30.0,
+                rgb(9, 14, 18), 245);
+    canvas.metal_ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 129.0, 2.0,
+                      rgb(5, 9, 12), rgb(93, 83, 60));
+    canvas.metal_ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 151.0, 1.4,
+                      rgb(14, 18, 20), rgb(126, 111, 78));
+    canvas.metal_ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 162.0, 4.0,
+                      rgb(8, 13, 17), rgb(126, 139, 143));
+    canvas.metal_ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 173.0, 4.0,
+                      rgb(9, 14, 18), rgb(154, 165, 164));
+    canvas.metal_ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 178.0, 3.0,
+                      rgb(3, 7, 10), rgb(70, 82, 87));
+    canvas.ring(kClockCenterX + 0.5, kClockCenterY + 0.5, 167.0, 1.2,
+                rgb(3, 7, 10), 220);
+
+    /* Sixty minute divisions; hour divisions are longer and brighter. */
+    for(int32_t i = 0; i < 60; ++i) {
+        const double angle = -90.0 + i * 6.0;
+        const bool major = i % 5 == 0;
+        const Point a = polar(major ? 153.0 : 156.0, angle);
+        const Point b = polar(160.0, angle);
+        canvas.line(a + Point{1.0, 1.0}, b + Point{1.0, 1.0},
+                    major ? 3.0 : 1.8, rgb(0, 3, 5), 180);
+        canvas.line(a, b, major ? 2.0 : 1.0,
+                    major ? rgb(218, 193, 139) : rgb(133, 151, 155),
+                    major ? 250 : 215);
+    }
+
+    static const char * numerals[] = {
+        "XII", "I", "II", "III", "IV", "V",
+        "VI", "VII", "VIII", "IX", "X", "XI",
+    };
+    for(int32_t hour = 0; hour < 12; ++hour) {
+        const Point center = polar(138.0, -90.0 + hour * 30.0);
+        draw_roman(canvas, numerals[hour], center.x, center.y);
+    }
+
+    for(int32_t i = 0; i < 4; ++i) {
+        const Point screw = polar(170.0, 45.0 + i * 90.0);
+        draw_screw(canvas, screw.x, screw.y, 3.8);
+    }
+}
+
+void draw_clock_overlays(uint16_t * pixels)
+{
+    if(pixels == nullptr) return;
+    Canvas canvas(pixels);
+    draw_bridge(canvas, Point{106.5, 112.5}, Point{170.5, 160.5}, false);
+    draw_bridge(canvas, Point{212.5, 216.5}, Point{236.5, 248.5}, false);
+    draw_bridge(canvas, Point{112.5, 232.5}, Point{160.5, 268.5}, true);
+    draw_bridge(canvas, Point{254.5, 144.5}, Point{274.5, 202.5}, false);
+    draw_bridge(canvas, Point{274.5, 202.5}, Point{302.5, 174.5}, false);
+
+    for(const ClockGearSpec & spec : kClockGearSpecs) {
+        draw_bearing_with_ruby(canvas, spec.x + 0.5, spec.y + 0.5,
+                               spec.teeth >= 40 ? 9.0 : 7.5);
+    }
+    draw_bearing_with_ruby(canvas, kClockBalanceX + 0.5, kClockBalanceY + 0.5, 8.0);
+    draw_screw(canvas, 302.5, 174.5, 4.2);
+}
+
+lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
+                          const int16_t * sine)
+{
+    if(frame == nullptr || sine == nullptr) return clipped_area(0, 0, -1, -1);
+    Canvas canvas(frame);
+    const Point center{kClockCenterX + 0.5, kClockCenterY + 0.5};
+    const Point direction = hand_direction(angle, sine);
+    const Point perpendicular = hand_perpendicular(angle, sine);
+    double length = 88.0;
+    double tail_length = 18.0;
+    double width = 7.0;
+    Color base = rgb(211, 169, 93);
+    Color light = rgb(250, 224, 165);
+    Color dark = rgb(70, 48, 23);
+    if(hand == ClockHand::Minute) {
+        length = 126.0;
+        tail_length = 22.0;
+        width = 5.0;
+        base = rgb(184, 199, 202);
+        light = rgb(242, 247, 241);
+        dark = rgb(50, 65, 72);
+    }
+    else if(hand == ClockHand::Second) {
+        length = 151.0;
+        tail_length = 28.0;
+        width = 1.25;
+        base = rgb(70, 145, 177);
+        light = rgb(174, 220, 229);
+        dark = rgb(20, 50, 72);
+    }
+
+    const Point tail = center - direction * tail_length;
+    const Point shoulder = center + direction * (length - 14.0);
+    const Point tip = center + direction * length;
+    const Point shadow{2.0, 3.0};
+    if(hand == ClockHand::Second) {
+        canvas.line(tail + shadow, tip + shadow, 2.4, rgb(0, 3, 6), 155);
+        canvas.line(tail, tip, 2.0, dark, 245);
+        canvas.line(tail, tip, width, base, 255);
+        canvas.line(tail - perpendicular * 0.25, tip - perpendicular * 0.25,
+                    0.38, light, 230);
+        canvas.circle(tail.x, tail.y, 4.5, dark, 255);
+        canvas.circle(tail.x, tail.y, 3.2, base, 255);
+        canvas.circle(tail.x - 0.8, tail.y - 0.8, 1.1, light, 220);
+        canvas.circle(tip.x, tip.y, 1.25, light, 245);
+    }
+    else {
+        canvas.line(tail + shadow, tip + shadow, width + 2.0, rgb(0, 3, 5), 165);
+        canvas.line(tail, center - direction * 4.0, width * 0.65, dark, 255);
+        canvas.line(center - direction * 4.0, shoulder, width + 1.5, dark, 255);
+        canvas.line(center - direction * 4.0, shoulder, width, base, 255);
+        canvas.line(shoulder, tip, std::max(1.1, width * 0.28), light, 255);
+        canvas.line(center + perpendicular * (width * 0.22),
+                    shoulder + perpendicular * (width * 0.22), 0.8, light, 215);
+        canvas.circle(tail.x, tail.y, width * 0.42, dark, 255);
+        canvas.circle(tail.x, tail.y, width * 0.28, base, 255);
+        canvas.circle(tip.x, tip.y, std::max(1.0, width * 0.20), light, 245);
+    }
+
+    const double padding = hand == ClockHand::Second ? 7.0 : width + 5.0;
+    return clipped_area(std::min(tail.x, tip.x) - padding,
+                        std::min(tail.y, tip.y) - padding,
+                        std::max(tail.x, tip.x) + padding,
+                        std::max(tail.y, tip.y) + padding);
+}
+
+void clock_draw_hub(uint16_t * frame)
+{
+    if(frame == nullptr) return;
+    Canvas canvas(frame);
+    const double x = kClockCenterX + 0.5;
+    const double y = kClockCenterY + 0.5;
+    canvas.circle(x + 2.0, y + 3.0, 16.0, rgb(0, 2, 4), 170);
+    canvas.circle(x, y, 14.0, rgb(20, 28, 32), 255);
+    canvas.metal_ring(x, y, 12.0, 2.2, rgb(42, 52, 57), rgb(211, 219, 214));
+    canvas.circle(x, y, 9.0, rgb(60, 72, 77), 255);
+    canvas.ring(x, y, 7.0, 1.2, rgb(196, 151, 79), 250);
+    draw_ruby(canvas, x, y, 4.2);
+}
+
+lv_area_t clock_hub_area()
+{
+    return clipped_area(160.0, 160.0, 200.0, 200.0);
+}
+
+lv_area_t clock_gear_area(int32_t index)
+{
+    if(index < 0 || index >= kClockGearCount) return clipped_area(0, 0, -1, -1);
+    const ClockGearSpec & spec = kClockGearSpecs[index];
+    const int32_t extent = spec.teeth + 5;
+    return clipped_area(spec.x - extent, spec.y - extent,
+                        spec.x + extent, spec.y + extent);
+}
+
+lv_area_t clock_balance_area()
+{
+    const int32_t extent = kClockBalanceRadius + 4;
+    return clipped_area(kClockBalanceX - extent, kClockBalanceY - extent,
+                        kClockBalanceX + extent, kClockBalanceY + extent);
+}
+
+} /* namespace winter */
