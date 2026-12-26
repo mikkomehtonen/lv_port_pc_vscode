@@ -32,6 +32,15 @@
 
 ## ESP32 firmware
 
-- Compile from the repository root with `./scripts/build.sh`; it uses Docker with ESPHome pinned to `2026.12.2`. Compile-only verification must not run `./scripts/upload.sh` (which uploads to `radar21en.local`) or flash firmware.
+- Docker is not available in this environment, so the helper scripts in `scripts/` (`build.sh`, `upload.sh`, and `logs.sh`) cannot be used. Do not install Docker automatically.
+- When the environment-specific paths below are available, use the existing ESPHome `2026.12.2` installation and its local caches for a compile-only build of the ESP32-S3 firmware from the repository root:
+  ```sh
+  ESPHOME_DATA_DIR=/tmp/opencode/esphome-data-opencode \
+  ESPHOME_BUILD_PATH=/tmp/opencode/esphome-build-opencode \
+  /tmp/opencode/esphome-2026.12.2/bin/esphome compile firmware/radar-360.yaml
+  ```
+  The hardware binaries are written under `/tmp/opencode/esphome-build-opencode/radar21en/build/`, including `radar21en.bin`, `firmware.elf`, `firmware.factory.bin`, and `firmware.ota.bin`. This command only compiles; it does not upload or flash the device.
+- `/tmp/opencode` is temporary and may be empty after a reboot; these paths are not repository assets. The command assumes the ESPHome executable and cached ESP-IDF toolchain are still present, although ESPHome can create the data and build output directories. If the executable or caches are missing, report the unavailable firmware toolchain rather than installing it automatically. On a Docker-enabled machine, `./scripts/build.sh` is the alternative pinned build path.
+- Compile-only verification must not run `./scripts/upload.sh` (which uploads to `radar21en.local`) or flash firmware.
 - Treat `firmware/radar-360.yaml` as the hardware contract: preserve rotation `90`, display initialization and GPIOs, Wi-Fi/encrypted API/OTA, captive portal, and safe mode. Keep `LV_INV_BUF_SIZE=320`; the default 32 slots can turn calm partial redraws into full-screen refreshes.
 - Do not edit `firmware/secrets.yaml` or `orig/`; they contain credentials and stock firmware artifacts. An ESPHome compile does not validate physical display, button, PSRAM, or network behavior.
