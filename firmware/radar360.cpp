@@ -80,7 +80,7 @@ void radar360_initialize(void)
         return;
     }
 
-    /* ESPHome's LVGL on_boot trigger runs after its display and LVGL setup.
+    /* This boot callback runs after ESPHome's display and LVGL setup.
      * Do not initialize LVGL or create another display here. */
     if(!application.start(speedometer, snow_globe)) {
         ESP_LOGE(kTag, "Could not allocate or create the application views");

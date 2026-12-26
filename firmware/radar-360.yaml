@@ -58,6 +58,22 @@ esphome:
     # Hold two calm frames of dirty rectangles (up to 256 areas) plus margin.
     # The default 32 slots would turn calm partial redraws into full-screen ones.
     - -DLV_INV_BUF_SIZE=320
+  # LVGL's on_boot trigger runs at priority 390, before NetworkComponent
+  # initializes lwIP at 300 and Wi-Fi at 250. Starting Basalt there can call
+  # lwIP before its core mutex exists. Run after both setups instead; this is
+  # an initialization-order fix, not a startup delay.
+  on_boot:
+    - priority: 240
+      then:
+        - lambda: |-
+            radar360_configure_metrics("${metrics_provider}", "${basalt_host}",
+                                       ${basalt_port}, ${basalt_poll_interval_ms},
+                                       ${basalt_timeout_ms});
+        - lambda: |-
+            radar360_initialize();
+        - logger.log:
+            format: Application initialization returned
+            level: DEBUG
 
 esp32:
   board: esp32-s3-devkitc-1
@@ -206,17 +222,6 @@ lvgl:
   # keyboard; short press triggers the snowstorm and long press changes views.
   keypads:
     - enter: radar_button
-  on_boot:
-    - then:
-        - lambda: |-
-            radar360_configure_metrics("${metrics_provider}", "${basalt_host}",
-                                       ${basalt_port}, ${basalt_poll_interval_ms},
-                                       ${basalt_timeout_ms});
-        - lambda: |-
-            radar360_initialize();
-        - logger.log:
-            format: Application initialization returned
-            level: DEBUG
 
 binary_sensor:
   - platform: gpio
