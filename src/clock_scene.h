@@ -82,7 +82,8 @@ void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t cen
                        int32_t clip_radius = kClockMovementRadius,
                        const uint8_t * damage_mask = nullptr);
 
-/* Mark only tiles whose rotated source pixel changes between two poses. */
+/* Mark tiles whose rotated source pixel changes between two poses. The return
+ * value also stays true when this sprite overlaps an already damaged tile. */
 bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t center_y,
                          int32_t old_angle, int32_t new_angle, const int16_t * sine,
                          int32_t clip_radius, uint8_t * damage_mask);

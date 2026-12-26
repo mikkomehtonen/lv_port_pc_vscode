@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -41,8 +42,15 @@ uint8_t flushed_pixels[360 * 360]{};
 uint8_t refresh_pixels[360 * 360]{};
 uint64_t observed_flushes = 0;
 uint64_t observed_full_flushes = 0;
+const winter::ClockMode * swapped_observation = nullptr;
+bool swapped_flush_valid = true;
 
-void flush_cb(lv_display_t * display, const lv_area_t * area, uint8_t *)
+uint16_t swap_rgb565_test(uint16_t value)
+{
+    return static_cast<uint16_t>((value >> 8) | (value << 8));
+}
+
+void flush_cb(lv_display_t * display, const lv_area_t * area, uint8_t * data)
 {
     ++observed_flushes;
     if(area != nullptr) {
@@ -50,10 +58,19 @@ void flush_cb(lv_display_t * display, const lv_area_t * area, uint8_t *)
         const int32_t y1 = std::max(0, area->y1);
         const int32_t x2 = std::min(359, area->x2);
         const int32_t y2 = std::min(359, area->y2);
+        const int32_t area_width = area->x2 - area->x1 + 1;
         for(int32_t y = y1; y <= y2; ++y) {
             for(int32_t x = x1; x <= x2; ++x) {
                 flushed_pixels[y * 360 + x] = 1;
                 refresh_pixels[y * 360 + x] = 1;
+                if(swapped_observation != nullptr && data != nullptr) {
+                    uint16_t swapped = 0;
+                    const int32_t source = (y - area->y1) * area_width + (x - area->x1);
+                    std::memcpy(&swapped, data + source * 2, sizeof(swapped));
+                    if(swap_rgb565_test(swapped) !=
+                       swapped_observation->background_[y * 360 + x])
+                        swapped_flush_valid = false;
+                }
             }
         }
     }
@@ -95,14 +112,19 @@ void advance_timers()
     }
 }
 
-uint64_t frame_hash(const winter::ClockMode & clock)
+uint64_t pixels_hash(const uint16_t * pixels, int32_t count)
 {
     uint64_t hash = 1469598103934665603ull;
-    for(int32_t i = 0; i < clock.kWidth * clock.kHeight; ++i) {
-        hash ^= clock.frame_[i];
+    for(int32_t i = 0; i < count; ++i) {
+        hash ^= pixels[i];
         hash *= 1099511628211ull;
     }
     return hash;
+}
+
+uint64_t frame_hash(const winter::ClockMode & clock)
+{
+    return pixels_hash(clock.frame_, clock.kWidth * clock.kHeight);
 }
 
 std::vector<uint32_t> reference_gear_angles(const winter::ClockMode & clock)
@@ -239,6 +261,80 @@ void test_hand_angles()
            later.hour > sample.hour, "hands did not advance together");
 }
 
+void test_hand_golden_pixels()
+{
+    /* These hashes come from the original bounding-box renderer. They are
+     * intentionally independent of clock_draw_hand()'s optimized traversal. */
+    static constexpr uint64_t expected[3][5] = {
+        {0x4f127aac6265eb4eull, 0xa92691b74d9a146cull, 0x660584c2de108729ull,
+         0x1a825dedca1d18d6ull, 0x708a4fddc5866ca8ull},
+        {0x959902176c066802ull, 0x3c2d1f32d78a9ad8ull, 0xcec1b89fb7516201ull,
+         0x7ddf8f94d0e7d9a3ull, 0xe68ef2f6167f7d24ull},
+        {0x1bd17bff6c0c9459ull, 0x06e8981e71a835bbull, 0x8f257aad1a8daac0ull,
+         0xb477c4eb6385501cull, 0xc57576534e45b97cull},
+    };
+    static constexpr int32_t angles[5] = {0, 12345, 32768, 54321, 65535};
+    const winter::ClockHand hands[] = {
+        winter::ClockHand::Hour, winter::ClockHand::Minute, winter::ClockHand::Second};
+    int16_t sine[winter::kClockSineCount];
+    for(int32_t i = 0; i < winter::kClockSineCount; ++i) {
+        sine[i] = static_cast<int16_t>(std::sin(i * 2.0 * 3.14159265358979323846 /
+                                                winter::kClockSineCount) * 32767.0);
+    }
+    const uint16_t background = winter::pack_color(winter::Color{20, 27, 33});
+    std::vector<uint16_t> frame(winter::kClockWidth * winter::kClockHeight);
+    for(int32_t hand = 0; hand < 3; ++hand) {
+        for(int32_t sample = 0; sample < 5; ++sample) {
+            std::fill(frame.begin(), frame.end(), background);
+            winter::clock_draw_hand(frame.data(), hands[hand], angles[sample], sine);
+            expect(pixels_hash(frame.data(), static_cast<int32_t>(frame.size())) ==
+                       expected[hand][sample],
+                   "hand golden pixels changed");
+        }
+    }
+}
+
+void test_sprite_damage()
+{
+    int16_t sine[winter::kClockSineCount];
+    for(int32_t i = 0; i < winter::kClockSineCount; ++i) {
+        sine[i] = static_cast<int16_t>(std::sin(i * 2.0 * 3.14159265358979323846 /
+                                                winter::kClockSineCount) * 32767.0);
+    }
+    std::vector<uint32_t> storage(winter::clock_sprite_storage_bytes() / sizeof(uint32_t));
+    winter::ClockSprite gears[winter::kClockGearCount]{};
+    winter::ClockSprite balance{};
+    expect(winter::clock_build_sprites(storage.data(), gears, &balance),
+           "could not build sprite damage test sprites");
+
+    const winter::ClockSprite & sprite = gears[0];
+    const winter::ClockGearSpec & spec = winter::kClockGearSpecs[0];
+    const int32_t old_angle = 123;
+    const int32_t new_angle = 4567;
+    const uint16_t background = winter::pack_color(winter::Color{20, 27, 33});
+    std::vector<uint16_t> old_frame(winter::kClockWidth * winter::kClockHeight, background);
+    std::vector<uint16_t> new_frame = old_frame;
+    winter::clock_draw_sprite(old_frame.data(), sprite, spec.x, spec.y, old_angle, sine);
+    winter::clock_draw_sprite(new_frame.data(), sprite, spec.x, spec.y, new_angle, sine);
+
+    std::vector<uint8_t> mask(winter::kClockDamageTileCount, 0);
+    expect(winter::clock_sprite_damage(sprite, spec.x, spec.y, old_angle, new_angle, sine,
+                                       winter::kClockMovementRadius, mask.data()),
+           "changed sprite did not report damage");
+    for(int32_t pixel = 0; pixel < winter::kClockWidth * winter::kClockHeight; ++pixel) {
+        if(old_frame[pixel] == new_frame[pixel]) continue;
+        const int32_t tile = (pixel / winter::kClockWidth) / winter::kClockDamageCellSize *
+                                 winter::kClockDamageColumns +
+                             (pixel % winter::kClockWidth) / winter::kClockDamageCellSize;
+        expect(mask[tile] != 0, "sprite damage omitted a changed pixel");
+    }
+
+    std::fill(mask.begin(), mask.end(), 1);
+    expect(winter::clock_sprite_damage(sprite, spec.x, spec.y, old_angle, new_angle, sine,
+                                       winter::kClockMovementRadius, mask.data()),
+           "already-dirty sprite tile lost the redraw signal");
+}
+
 void test_gear_ratios()
 {
     using winter::ClockMode;
@@ -358,6 +454,10 @@ void test_localized_rendering()
     expect(observed_flushes > 0 && observed_full_flushes == 0,
            "localized frames caused an unexpected full-screen flush");
     expect(clock.performance_.flush_count > 0, "flush diagnostics did not collect samples");
+    expect(clock.performance_.refresh_count > 0 && clock.performance_.refresh_us > 0 &&
+               clock.performance_.render_us > 0 && clock.performance_.flush_us > 0 &&
+               clock.performance_.flush_max_us > 0 && clock.performance_.flush_bytes > 0,
+           "refresh, render or flush diagnostics did not collect samples");
     expect(clock.performance_.presented_frames > presented_before,
            "flush diagnostics did not count completed localized clock refreshes");
     expect(clock.performance_.changed_pixels > 0 && clock.performance_.dirty_pixels > 0 &&
@@ -446,6 +546,45 @@ void test_localized_rendering()
     lv_deinit();
 }
 
+void test_swapped_rgb565()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "swapped-clock display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565_SWAPPED);
+    static uint8_t draw_buffer[360 * 30 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    winter::ClockMode clock;
+    expect(clock.create(lv_screen_active()), "swapped clock creation failed");
+    expect(clock.frame_swapped_ &&
+               clock.image_descriptor_.header.cf == LV_COLOR_FORMAT_RGB565_SWAPPED,
+           "clock did not select its swapped display buffer");
+    swapped_observation = &clock;
+    swapped_flush_valid = true;
+    lv_timer_pause(clock.timer_);
+    lv_tick_inc(34);
+    lv_timer_handler();
+    expect(swapped_flush_valid, "swapped initial flush has incorrect pixel bytes");
+    for(int32_t frame = 0; frame < 12; ++frame) {
+        std::fill_n(flushed_pixels, 360 * 360, 0);
+        clock.tick();
+        lv_tick_inc(34);
+        lv_timer_handler();
+        expect(swapped_flush_valid, "swapped localized flush has incorrect pixel bytes");
+        for(int32_t i = 0; i < clock.kWidth * clock.kHeight; ++i) {
+            expect(clock.frame_[i] == swap_rgb565_test(clock.background_[i]),
+                   "swapped display buffer differs from the native composition buffer");
+        }
+    }
+    swapped_observation = nullptr;
+    clock.destroy();
+    lv_display_delete(display);
+    lv_deinit();
+}
+
 void test_inactive_clock()
 {
     lv_init();
@@ -481,9 +620,12 @@ int main()
 {
     try {
         test_hand_angles();
+        test_hand_golden_pixels();
+        test_sprite_damage();
         test_gear_ratios();
         test_render_and_suspension();
         test_localized_rendering();
+        test_swapped_rgb565();
         test_inactive_clock();
         std::cout << "clock tests passed\n";
         return 0;

@@ -55,6 +55,11 @@ int32_t wrap_signed_angle(int32_t angle)
     return static_cast<int32_t>(static_cast<uint32_t>(angle) & (kClockFullTurn - 1));
 }
 
+uint16_t swap_rgb565(uint16_t value)
+{
+    return static_cast<uint16_t>((value >> 8) | (value << 8));
+}
+
 void set_sprite_layout(ClockSprite & sprite, const uint32_t * pixels, int32_t extent)
 {
     sprite.width = static_cast<uint16_t>(extent * 2 + 1);
@@ -85,6 +90,8 @@ bool ClockMode::create(lv_obj_t * parent)
 #endif
     parent_ = parent;
     display_ = parent_ == nullptr ? nullptr : lv_obj_get_display(parent_);
+    frame_swapped_ = display_ != nullptr &&
+        lv_display_get_color_format(display_) == LV_COLOR_FORMAT_RGB565_SWAPPED;
     reset_dirty();
     timer_remainder_us_ = 0;
     tick_count_ = 0;
@@ -150,7 +157,8 @@ bool ClockMode::create(lv_obj_t * parent)
     lv_obj_set_clickable(image_, false);
 
     image_descriptor_.header.magic = LV_IMAGE_HEADER_MAGIC;
-    image_descriptor_.header.cf = LV_COLOR_FORMAT_RGB565;
+    image_descriptor_.header.cf = frame_swapped_ ? LV_COLOR_FORMAT_RGB565_SWAPPED :
+                                                   LV_COLOR_FORMAT_RGB565;
     image_descriptor_.header.flags = 0;
     image_descriptor_.header.w = kWidth;
     image_descriptor_.header.h = kHeight;
@@ -278,6 +286,7 @@ void ClockMode::destroy()
     platform_free(frame_);
     background_ = nullptr;
     frame_ = nullptr;
+    frame_swapped_ = false;
     for(ClockSprite & gear : gears_) gear.pixels = nullptr;
     balance_sprite_.pixels = nullptr;
     overlay_pixels_ = nullptr;
@@ -288,6 +297,7 @@ void ClockMode::destroy()
     frame_pending_ = false;
     reset_flush_coverage();
     flush_started_us_ = 0;
+    refresh_started_us_ = 0;
     flush_area_pixels_ = 0;
     parent_ = nullptr;
     created_ = false;
@@ -373,7 +383,13 @@ void ClockMode::compose_full_frame()
         clock_draw_hand(background_, hands[i], static_cast<int32_t>(angles[i]), sine_);
     }
     clock_draw_hub(background_);
-    std::memcpy(frame_, background_, kFrameBytes);
+    if(frame_swapped_) {
+        for(int32_t i = 0; i < kWidth * kHeight; ++i)
+            frame_[i] = swap_rgb565(background_[i]);
+    }
+    else {
+        std::memcpy(frame_, background_, kFrameBytes);
+    }
 
     for(int32_t i = 0; i < kClockGearCount; ++i)
         rendered_gear_angles_[i] = gear_angles_[i];
@@ -407,6 +423,22 @@ void ClockMode::add_damage_area(const lv_area_t & area)
             }
         }
     }
+}
+
+bool ClockMode::area_has_damage(const lv_area_t & area) const
+{
+    if(area.x2 < 0 || area.y2 < 0 || area.x1 >= kWidth || area.y1 >= kHeight ||
+       area.x2 < area.x1 || area.y2 < area.y1) return false;
+    const int32_t x1 = std::max<int32_t>(0, area.x1);
+    const int32_t y1 = std::max<int32_t>(0, area.y1);
+    const int32_t x2 = std::min(kWidth - 1, area.x2);
+    const int32_t y2 = std::min(kHeight - 1, area.y2);
+    for(int32_t tile_y = y1 / kDirtyCellSize; tile_y <= y2 / kDirtyCellSize; ++tile_y) {
+        for(int32_t tile_x = x1 / kDirtyCellSize; tile_x <= x2 / kDirtyCellSize; ++tile_x) {
+            if(damage_tiles_[tile_y * kDirtyCellColumns + tile_x] != 0) return true;
+        }
+    }
+    return false;
 }
 
 void ClockMode::restore_damage()
@@ -455,10 +487,12 @@ void ClockMode::redraw_damage()
     const uint32_t angles[] = {rendered_hand_angles_.hour, rendered_hand_angles_.minute,
                                rendered_hand_angles_.second};
     for(int32_t i = 0; i < 3; ++i) {
-        clock_draw_hand(background_, hands[i], static_cast<int32_t>(angles[i]), sine_,
-                        damage_tiles_);
+        if(area_has_damage(rendered_hand_areas_[i])) {
+            clock_draw_hand(background_, hands[i], static_cast<int32_t>(angles[i]), sine_,
+                            damage_tiles_);
+        }
     }
-    clock_draw_hub(background_, damage_tiles_);
+    if(area_has_damage(clock_hub_area())) clock_draw_hub(background_, damage_tiles_);
     performance_.hand_us += clock_monotonic_us() - stage_started_us;
 }
 
@@ -476,8 +510,10 @@ void ClockMode::diff_damage()
             for(int32_t y = y1; y < y2; ++y) {
                 for(int32_t x = x1; x < x2; ++x) {
                     const int32_t index = y * kWidth + x;
-                    if(background_[index] == frame_[index]) continue;
-                    frame_[index] = background_[index];
+                    const uint16_t next = frame_swapped_ ? swap_rgb565(background_[index]) :
+                                                           background_[index];
+                    if(next == frame_[index]) continue;
+                    frame_[index] = next;
                     changed_tiles_[tile] = 1;
                     ++performance_.changed_pixels;
                 }
@@ -504,7 +540,10 @@ void ClockMode::compose_local_frame()
         rendered_gear_angles_[i] = gear_angles_[i];
     }
     if(balance_angle_ != rendered_balance_angle_) {
-        add_damage_area(clock_balance_area());
+        if(clock_sprite_damage(balance_sprite_, kClockBalanceX, kClockBalanceY,
+                               rendered_balance_angle_, balance_angle_, sine_,
+                               kClockMovementRadius, damage_tiles_))
+            damage_any_ = true;
         rendered_balance_angle_ = balance_angle_;
     }
 
@@ -546,6 +585,7 @@ void ClockMode::render_frame()
      * composition instead of queuing another frame on top of that pending
      * invalidation; the next timer tick will render the latest state. */
     if(frame_pending_) return;
+    const int64_t render_started_us = clock_monotonic_us();
     update_time();
     compute_gear_angles();
 
@@ -565,8 +605,10 @@ void ClockMode::render_frame()
     else {
         compose_local_frame();
     }
+    const int64_t render_finished_us = clock_monotonic_us();
+    performance_.render_us += render_finished_us - render_started_us;
     ++performance_.rendered_frames;
-    maybe_report_performance(clock_monotonic_us());
+    maybe_report_performance(render_finished_us);
 }
 
 void ClockMode::reset_dirty()
@@ -799,29 +841,46 @@ void ClockMode::maybe_report_performance(int64_t now_us)
     const uint64_t fps = presented_frames * 1000000ull / elapsed;
     const uint64_t render_fps = frames * 1000000ull / elapsed;
     const uint64_t refresh_fps = refreshes * 1000000ull / elapsed;
-    const uint64_t cpu_us = frames == 0 ? 0 :
-        (p.composition_us + p.sprite_us + p.hand_us + p.diff_us + p.invalidation_us) / frames;
+    const uint64_t stage_us = p.composition_us + p.sprite_us + p.hand_us +
+                              p.diff_us + p.invalidation_us;
+    const uint64_t cpu_us = frames == 0 ? 0 : stage_us / frames;
+    const uint64_t render_us = frames == 0 ? 0 : p.render_us / frames;
+    const uint64_t other_us = frames == 0 || p.render_us <= stage_us ? 0 :
+        (p.render_us - stage_us) / frames;
+    const uint64_t compose_us = frames == 0 ? 0 : p.composition_us / frames;
     const uint64_t sprite_us = frames == 0 ? 0 : p.sprite_us / frames;
     const uint64_t hand_us = frames == 0 ? 0 : p.hand_us / frames;
     const uint64_t diff_us = frames == 0 ? 0 : p.diff_us / frames;
-    const uint64_t flush_us = flushes == 0 ? 0 : p.flush_us / flushes;
-    const uint64_t spi_percent = p.flush_us * 100ull / elapsed;
+    const uint64_t invalidation_us = frames == 0 ? 0 : p.invalidation_us / frames;
+    const uint64_t refresh_us = refreshes == 0 ? 0 : p.refresh_us / refreshes;
+    const uint64_t flush_avg_us = flushes == 0 ? 0 : p.flush_us / flushes;
+    /* This is callback occupancy, not a logic-analyzer measurement of SCK.
+     * flush_bytes is the LVGL area payload before driver rotation/padding,
+     * commands and bus gaps. */
+    const uint64_t flush_callback_percent = p.flush_us * 100ull / elapsed;
     const uint64_t changed_px = frames == 0 ? 0 : p.changed_pixels / frames;
     const uint64_t dirty_px = frames == 0 ? 0 : p.dirty_pixels / frames;
     const uint64_t rects = frames == 0 ? 0 : p.dirty_rectangles / frames;
-    const uint64_t spi_kb = p.flush_bytes / 1024ull;
-    char report[512];
+    const uint64_t flush_bytes = p.flush_bytes;
+    char report[1024];
     std::snprintf(report, sizeof(report),
-                  "perf fps=%llu render_fps=%llu refresh_fps=%llu cpu_us=%llu sprite_us=%llu hand_us=%llu "
-                  "diff_us=%llu flush_us=%llu spi=%llu%% changed_px=%llu dirty_px=%llu "
-                  "rects=%llu spi_kb=%llu full=%llu/%llu",
+                  "perf fps=%llu render_fps=%llu refresh_fps=%llu render_us=%llu refresh_us=%llu "
+                  "cpu_us=%llu other_us=%llu compose_us=%llu sprite_us=%llu hand_us=%llu "
+                  "diff_us=%llu invalid_us=%llu flush_avg_us=%llu flush_max_us=%llu "
+                  "flush_total_us=%llu flush_n=%llu flush_callback_pct=%llu%% changed_px=%llu "
+                  "dirty_px=%llu rects=%llu flush_payload_bytes=%llu full=%llu/%llu",
                   static_cast<unsigned long long>(fps), static_cast<unsigned long long>(render_fps),
-                  static_cast<unsigned long long>(refresh_fps), static_cast<unsigned long long>(cpu_us),
-                  static_cast<unsigned long long>(sprite_us),
-                  static_cast<unsigned long long>(hand_us), static_cast<unsigned long long>(diff_us),
-                  static_cast<unsigned long long>(flush_us), static_cast<unsigned long long>(spi_percent),
+                  static_cast<unsigned long long>(refresh_fps), static_cast<unsigned long long>(render_us),
+                  static_cast<unsigned long long>(refresh_us), static_cast<unsigned long long>(cpu_us),
+                  static_cast<unsigned long long>(other_us), static_cast<unsigned long long>(compose_us),
+                  static_cast<unsigned long long>(sprite_us), static_cast<unsigned long long>(hand_us),
+                  static_cast<unsigned long long>(diff_us), static_cast<unsigned long long>(invalidation_us),
+                  static_cast<unsigned long long>(flush_avg_us),
+                  static_cast<unsigned long long>(p.flush_max_us),
+                  static_cast<unsigned long long>(p.flush_us), static_cast<unsigned long long>(flushes),
+                  static_cast<unsigned long long>(flush_callback_percent),
                   static_cast<unsigned long long>(changed_px), static_cast<unsigned long long>(dirty_px),
-                  static_cast<unsigned long long>(rects), static_cast<unsigned long long>(spi_kb),
+                  static_cast<unsigned long long>(rects), static_cast<unsigned long long>(flush_bytes),
                   static_cast<unsigned long long>(p.full_invalidations),
                   static_cast<unsigned long long>(p.full_flushes));
 #ifdef ESP_PLATFORM
@@ -837,6 +896,7 @@ void ClockMode::reset_performance_window(int64_t now_us)
     performance_ = PerformanceWindow{};
     performance_window_started_us_ = now_us;
     flush_started_us_ = 0;
+    refresh_started_us_ = 0;
     flush_area_pixels_ = 0;
     reset_flush_coverage();
 }
@@ -891,6 +951,7 @@ void ClockMode::display_event_callback(lv_event_t * event)
     const lv_event_code_t code = lv_event_get_code(event);
     const auto * area = static_cast<const lv_area_t *>(lv_event_get_param(event));
     if(code == LV_EVENT_REFR_START) {
+        self->refresh_started_us_ = clock_monotonic_us();
         self->reset_flush_coverage();
         return;
     }
@@ -901,8 +962,14 @@ void ClockMode::display_event_callback(lv_event_t * event)
         return;
     }
     if(code == LV_EVENT_REFR_READY) {
-        if(self->refresh_has_flush_) {
+        const int64_t now_us = clock_monotonic_us();
+        if(self->refresh_started_us_ != 0 || self->refresh_has_flush_) {
+            if(self->refresh_started_us_ != 0)
+                self->performance_.refresh_us += now_us - self->refresh_started_us_;
             ++self->performance_.refresh_count;
+            self->refresh_started_us_ = 0;
+        }
+        if(self->refresh_has_flush_) {
             if(self->flush_coverage_is_full()) ++self->performance_.full_flushes;
             if(self->frame_pending_) {
                 ++self->performance_.presented_frames;
@@ -914,8 +981,15 @@ void ClockMode::display_event_callback(lv_event_t * event)
     }
     if(code != LV_EVENT_FLUSH_FINISH) return;
     const int64_t now_us = clock_monotonic_us();
-    if(self->flush_started_us_ != 0)
-        self->performance_.flush_us += now_us - self->flush_started_us_;
+    if(self->flush_started_us_ != 0) {
+        const int64_t elapsed_us = now_us - self->flush_started_us_;
+        self->performance_.flush_us += elapsed_us;
+        self->performance_.flush_max_us = std::max(self->performance_.flush_max_us,
+                                                   static_cast<uint64_t>(elapsed_us));
+    }
+    /* ESPHome's MIPI SPI driver uses polling transfers and returns after their
+     * completion. With an asynchronous driver, FLUSH_FINISH only means that
+     * the callback returned; transfer time needs separate driver instrumentation. */
     ++self->performance_.flush_count;
     self->performance_.flush_bytes += static_cast<uint64_t>(self->flush_area_pixels_) * 2;
     if(area != nullptr) self->record_flush_area(*area);

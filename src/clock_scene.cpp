@@ -99,12 +99,12 @@ public:
     {
         if(pixels_ == nullptr || alpha <= 0 || x < 0 || y < 0 ||
            x >= kClockWidth || y >= kClockHeight) return;
-        const T dx = static_cast<T>(x) + T(0.5) - static_cast<T>(kClockCenterX);
-        const T dy = static_cast<T>(y) + T(0.5) - static_cast<T>(kClockCenterY);
-        if(dx * dx + dy * dy > T(180.0) * T(180.0)) return;
         if(damage_mask_ != nullptr &&
            damage_mask_[(y / kClockDamageCellSize) * kClockDamageColumns +
                         x / kClockDamageCellSize] == 0) return;
+        const T dx = static_cast<T>(x) + T(0.5) - static_cast<T>(kClockCenterX);
+        const T dy = static_cast<T>(y) + T(0.5) - static_cast<T>(kClockCenterY);
+        if(dx * dx + dy * dy > T(180.0) * T(180.0)) return;
         alpha = std::min(255, alpha);
         blend_pixel(&pixels_[y * kClockWidth + x], tint, static_cast<uint8_t>(alpha));
     }
@@ -116,6 +116,9 @@ public:
             y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
             for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
                 x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
+                if(damage_mask_ != nullptr &&
+                   damage_mask_[(y / kClockDamageCellSize) * kClockDamageColumns +
+                                x / kClockDamageCellSize] == 0) continue;
                 const T distance = std::hypot(static_cast<T>(x) + T(0.5) - cx,
                                               static_cast<T>(y) + T(0.5) - cy);
                 const T coverage = std::max(T(0), std::min(T(1), radius + T(0.5) - distance));
@@ -131,6 +134,9 @@ public:
             y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
             for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
                 x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
+                if(damage_mask_ != nullptr &&
+                   damage_mask_[(y / kClockDamageCellSize) * kClockDamageColumns +
+                                x / kClockDamageCellSize] == 0) continue;
                 const T distance = std::hypot(static_cast<T>(x) + T(0.5) - cx,
                                               static_cast<T>(y) + T(0.5) - cy);
                 const T coverage = std::max(T(0), std::min(T(1),
@@ -147,6 +153,9 @@ public:
             y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
             for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
                 x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
+                if(damage_mask_ != nullptr &&
+                   damage_mask_[(y / kClockDamageCellSize) * kClockDamageColumns +
+                                x / kClockDamageCellSize] == 0) continue;
                 const T dx = static_cast<T>(x) + T(0.5) - cx;
                 const T dy = static_cast<T>(y) + T(0.5) - cy;
                 const T distance = std::hypot(dx, dy);
@@ -175,21 +184,78 @@ public:
         const int min_y = std::max(0, static_cast<int>(std::floor(std::min(a.y, b.y))) - pad);
         const int max_y = std::min<int>(kClockHeight - 1,
                                    static_cast<int>(std::ceil(std::max(a.y, b.y))) + pad);
-        for(int y = min_y; y <= max_y; ++y) {
+
+        const auto evaluate = [&](int x, int y) {
+            if(damage_mask_ != nullptr &&
+               damage_mask_[(y / kClockDamageCellSize) * kClockDamageColumns +
+                            x / kClockDamageCellSize] == 0) return;
+            T t = T(0);
+            if(length_squared > T(0)) {
+                t = ((static_cast<T>(x) + T(0.5) - a.x) * dx +
+                     (static_cast<T>(y) + T(0.5) - a.y) * dy) / length_squared;
+                t = std::max(T(0), std::min(T(1), t));
+            }
+            const T nearest_x = a.x + t * dx;
+            const T nearest_y = a.y + t * dy;
+            const T distance = std::hypot(static_cast<T>(x) + T(0.5) - nearest_x,
+                                          static_cast<T>(y) + T(0.5) - nearest_y);
+            const T coverage = std::max(T(0), std::min(T(1),
+                width * T(0.5) + T(0.5) - distance));
+            blend(x, y, tint, static_cast<int>(alpha * coverage));
+        };
+
+        if(length_squared <= T(0)) {
+            for(int y = min_y; y <= max_y; ++y) {
+                for(int x = min_x; x <= max_x; ++x) evaluate(x, y);
+            }
+            return;
+        }
+
+        /* A line is a capsule, not its bounding rectangle. Scan along the
+         * dominant axis and visit only the strip around the segment plus its
+         * round end caps. The extra search radius keeps the candidate bounds
+         * conservative; evaluate() still computes the original coverage. */
+        const T length = std::sqrt(length_squared);
+        const T search_radius = width * T(0.5) + T(1.5);
+        const T strip_radius = search_radius * length;
+        if(std::fabs(dx) >= std::fabs(dy)) {
             for(int x = min_x; x <= max_x; ++x) {
-                T t = T(0);
-                if(length_squared > T(0)) {
-                    t = ((static_cast<T>(x) + T(0.5) - a.x) * dx +
-                         (static_cast<T>(y) + T(0.5) - a.y) * dy) / length_squared;
-                    t = std::max(T(0), std::min(T(1), t));
+                const T px = static_cast<T>(x) + T(0.5);
+                const T center_y = a.y + dy * (px - a.x) / dx;
+                const T delta = strip_radius / std::fabs(dx);
+                T low = center_y - delta;
+                T high = center_y + delta;
+                if(std::fabs(px - a.x) <= search_radius) {
+                    low = std::min(low, a.y - search_radius);
+                    high = std::max(high, a.y + search_radius);
                 }
-                const T nearest_x = a.x + t * dx;
-                const T nearest_y = a.y + t * dy;
-                const T distance = std::hypot(static_cast<T>(x) + T(0.5) - nearest_x,
-                                              static_cast<T>(y) + T(0.5) - nearest_y);
-                const T coverage = std::max(T(0), std::min(T(1),
-                    width * T(0.5) + T(0.5) - distance));
-                blend(x, y, tint, static_cast<int>(alpha * coverage));
+                if(std::fabs(px - b.x) <= search_radius) {
+                    low = std::min(low, b.y - search_radius);
+                    high = std::max(high, b.y + search_radius);
+                }
+                const int first_y = std::max(min_y, static_cast<int>(std::floor(low)) - 1);
+                const int last_y = std::min(max_y, static_cast<int>(std::ceil(high)) + 1);
+                for(int y = first_y; y <= last_y; ++y) evaluate(x, y);
+            }
+        }
+        else {
+            for(int y = min_y; y <= max_y; ++y) {
+                const T py = static_cast<T>(y) + T(0.5);
+                const T center_x = a.x + dx * (py - a.y) / dy;
+                const T delta = strip_radius / std::fabs(dy);
+                T low = center_x - delta;
+                T high = center_x + delta;
+                if(std::fabs(py - a.y) <= search_radius) {
+                    low = std::min(low, a.x - search_radius);
+                    high = std::max(high, a.x + search_radius);
+                }
+                if(std::fabs(py - b.y) <= search_radius) {
+                    low = std::min(low, b.x - search_radius);
+                    high = std::max(high, b.x + search_radius);
+                }
+                const int first_x = std::max(min_x, static_cast<int>(std::floor(low)) - 1);
+                const int last_x = std::min(max_x, static_cast<int>(std::ceil(high)) + 1);
+                for(int x = first_x; x <= last_x; ++x) evaluate(x, y);
             }
         }
     }
@@ -456,13 +522,6 @@ BasicPoint<T> hand_direction(int32_t angle, const int16_t * sine)
                          -static_cast<T>(sine[cosine_index]) / T(32767.0)};
 }
 
-template<typename T>
-BasicPoint<T> hand_perpendicular(int32_t angle, const int16_t * sine)
-{
-    const BasicPoint<T> direction = hand_direction<T>(angle, sine);
-    return BasicPoint<T>{-direction.y, direction.x};
-}
-
 struct HandDimensions {
     float length;
     float tail_length;
@@ -525,21 +584,17 @@ void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t cen
     const int32_t sine_value = sine[index];
     const int32_t cosine_value = sine[cosine_index];
     const int32_t extent = sprite.center;
-    for(int32_t y = center_y - extent; y <= center_y + extent; ++y) {
-        if(y < 0 || y >= kClockHeight) continue;
+    const int32_t first_y = std::max<int32_t>(0, center_y - extent);
+    const int32_t last_y = std::min(kClockHeight - 1, center_y + extent);
+    const int32_t first_x = std::max<int32_t>(0, center_x - extent);
+    const int32_t last_x = std::min(kClockWidth - 1, center_x + extent);
+
+    const auto draw_span = [&](int32_t y, int32_t x1, int32_t x2,
+                               int32_t map_x, int32_t map_y) {
         const int32_t dy = y - center_y;
-        const int32_t first_x = center_x - extent;
         /* Advance the fixed-point source coordinates by one pixel instead of
          * performing four multiplications for every destination pixel. */
-        for(int32_t x = first_x,
-                    map_x = cosine_value * -extent + sine_value * dy,
-                    map_y = sine_value * extent + cosine_value * dy;
-            x <= center_x + extent;
-            ++x, map_x += cosine_value, map_y -= sine_value) {
-            if(x < 0 || x >= kClockWidth) continue;
-            if(damage_mask != nullptr &&
-               damage_mask[(y / kClockDamageCellSize) * kClockDamageColumns +
-                           x / kClockDamageCellSize] == 0) continue;
+        for(int32_t x = x1; x <= x2; ++x, map_x += cosine_value, map_y -= sine_value) {
             const int32_t dx = x - center_x;
             const int32_t clip_dx = x + 0.5 - kClockCenterX;
             const int32_t clip_dy = y + 0.5 - kClockCenterY;
@@ -555,6 +610,37 @@ void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t cen
             const uint16_t color = static_cast<uint16_t>(pixel);
             if(alpha == 255) frame[y * kClockWidth + x] = color;
             else blend_pixel(&frame[y * kClockWidth + x], unpack_color(color), alpha);
+        }
+    };
+
+    for(int32_t y = first_y; y <= last_y; ++y) {
+        const int32_t dy = y - center_y;
+        if(damage_mask == nullptr) {
+            const int32_t map_x = cosine_value * (first_x - center_x) + sine_value * dy;
+            const int32_t map_y = -sine_value * (first_x - center_x) + cosine_value * dy;
+            draw_span(y, first_x, last_x, map_x, map_y);
+            continue;
+        }
+
+        /* A localized redraw only needs pixels in damaged tiles. Walk runs of
+         * those tiles instead of scanning the whole sprite square and testing
+         * the mask once per pixel. */
+        const int32_t tile_y = y / kClockDamageCellSize;
+        int32_t tile_x = first_x / kClockDamageCellSize;
+        const int32_t last_tile_x = last_x / kClockDamageCellSize;
+        while(tile_x <= last_tile_x) {
+            while(tile_x <= last_tile_x &&
+                  damage_mask[tile_y * kClockDamageColumns + tile_x] == 0) ++tile_x;
+            if(tile_x > last_tile_x) break;
+            const int32_t first_damaged_tile = tile_x;
+            while(tile_x <= last_tile_x &&
+                  damage_mask[tile_y * kClockDamageColumns + tile_x] != 0) ++tile_x;
+            const int32_t last_damaged_tile = tile_x - 1;
+            const int32_t x1 = std::max(first_x, first_damaged_tile * kClockDamageCellSize);
+            const int32_t x2 = std::min(last_x, (last_damaged_tile + 1) * kClockDamageCellSize - 1);
+            const int32_t map_x = cosine_value * (x1 - center_x) + sine_value * dy;
+            const int32_t map_y = -sine_value * (x1 - center_x) + cosine_value * dy;
+            draw_span(y, x1, x2, map_x, map_y);
         }
     }
 }
@@ -578,7 +664,7 @@ bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t c
     maps(new_angle, new_sine, new_cosine);
 
     const int32_t extent = sprite.center;
-    bool changed = false;
+    bool needs_redraw = false;
     for(int32_t y = center_y - extent; y <= center_y + extent; ++y) {
         if(y < 0 || y >= kClockHeight) continue;
         const int32_t dy = y - center_y;
@@ -588,6 +674,19 @@ bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t c
         int32_t new_map_y = new_sine * extent + new_cosine * dy;
         for(int32_t x = center_x - extent; x <= center_x + extent; ++x) {
             if(x < 0 || x >= kClockWidth) {
+                old_map_x += old_cosine;
+                old_map_y -= old_sine;
+                new_map_x += new_cosine;
+                new_map_y -= new_sine;
+                continue;
+            }
+            const int32_t tile = (y / kClockDamageCellSize) * kClockDamageColumns +
+                                 x / kClockDamageCellSize;
+            if(damage_mask[tile] != 0) {
+                /* The tile is already dirty, so no further source comparisons
+                 * are needed. Preserve the redraw signal for callers even
+                 * when every changed pixel happens to be in that tile. */
+                needs_redraw = true;
                 old_map_x += old_cosine;
                 old_map_y -= old_sine;
                 new_map_x += new_cosine;
@@ -619,7 +718,7 @@ bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t c
             if(old_pixel != new_pixel) {
                 damage_mask[(y / kClockDamageCellSize) * kClockDamageColumns +
                             x / kClockDamageCellSize] = 1;
-                changed = true;
+                needs_redraw = true;
             }
             old_map_x += old_cosine;
             old_map_y -= old_sine;
@@ -627,7 +726,7 @@ bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t c
             new_map_y -= new_sine;
         }
     }
-    return changed;
+    return needs_redraw;
 }
 
 void render_clock_scene(uint16_t * pixels)
@@ -741,7 +840,7 @@ lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
     const float width = dimensions.width;
     const HandPoint center{kClockCenterX + 0.5f, kClockCenterY + 0.5f};
     const HandPoint direction = hand_direction<float>(angle, sine);
-    const HandPoint perpendicular = hand_perpendicular<float>(angle, sine);
+    const HandPoint perpendicular{-direction.y, direction.x};
     Color base = rgb(211, 169, 93);
     Color light = rgb(250, 224, 165);
     Color dark = rgb(70, 48, 23);

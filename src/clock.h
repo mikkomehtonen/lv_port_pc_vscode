@@ -83,7 +83,10 @@ private:
         uint64_t hand_us = 0;
         uint64_t diff_us = 0;
         uint64_t invalidation_us = 0;
+        uint64_t render_us = 0;
+        uint64_t refresh_us = 0;
         uint64_t flush_us = 0;
+        uint64_t flush_max_us = 0;
         uint64_t changed_pixels = 0;
         uint64_t dirty_pixels = 0;
         uint64_t dirty_rectangles = 0;
@@ -97,6 +100,7 @@ private:
     lv_display_t * display_ = nullptr;
     uint16_t * background_ = nullptr;
     uint16_t * frame_ = nullptr;
+    bool frame_swapped_ = false;
     ClockSprite gears_[kClockGearCount]{};
     ClockSprite balance_sprite_{};
     const ClockOverlayPixel * overlay_pixels_ = nullptr;
@@ -115,8 +119,9 @@ private:
     bool time_valid_ = false;
     ClockHandAngles hand_angles_{};
 
-    /* The scratch buffer contains the previous complete image. Only damaged
-     * tiles are restored and recomposed; the displayed frame remains in frame_. */
+    /* The scratch buffer contains the previous complete image in native RGB565.
+     * Only damaged tiles are restored and recomposed. The displayed frame remains
+     * in frame_, byte-swapped when LVGL's destination uses swapped RGB565. */
     uint32_t rendered_gear_angles_[kClockGearCount]{};
     int32_t rendered_balance_angle_ = 0;
     ClockHandAngles rendered_hand_angles_{};
@@ -140,6 +145,7 @@ private:
     PerformanceWindow performance_{};
     int64_t performance_window_started_us_ = 0;
     int64_t flush_started_us_ = 0;
+    int64_t refresh_started_us_ = 0;
     uint32_t flush_area_pixels_ = 0;
     /* One bit per pixel is enough to recognize full-screen refreshes split
      * into strips. This is coverage metadata, not another framebuffer. */
@@ -164,6 +170,7 @@ private:
     void diff_damage();
     void reset_dirty();
     void add_damage_area(const lv_area_t & area);
+    bool area_has_damage(const lv_area_t & area) const;
     bool build_dirty_rectangles(int32_t cell_size);
     bool merge_dirty_rectangles();
     void submit_dirty();
