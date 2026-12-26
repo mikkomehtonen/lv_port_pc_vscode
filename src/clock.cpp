@@ -5,7 +5,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <ctime>
 
@@ -18,31 +17,14 @@
 
 #ifdef ESP_PLATFORM
 #include <sys/time.h>
-#include "esphome/core/log.h"
 #include "esphome/core/time.h"
-#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #endif
 
 namespace winter {
 namespace {
 
-#ifdef ESP_PLATFORM
-constexpr char kClockDiagnosticTag[] = "clock";
-
-void log_clock_memory(const char * stage)
-{
-    ESP_LOGI(kClockDiagnosticTag,
-             "%s: internal heap free=%lu largest=%lu PSRAM free=%lu",
-             stage,
-             static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
-             static_cast<unsigned long>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
-             static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
-}
-#endif
-
 constexpr double kPi = 3.14159265358979323846;
-constexpr int64_t kPerformanceReportUs = 5000000;
 
 int64_t clock_monotonic_us()
 {
@@ -106,16 +88,6 @@ ClockMode::~ClockMode()
 bool ClockMode::create(lv_obj_t * parent)
 {
     if(created_) return true;
-#ifdef ESP_PLATFORM
-    auto log_stage = [](const char * stage, int64_t started_us) {
-        const int64_t elapsed_us = esp_timer_get_time() - started_us;
-        ESP_LOGI(kClockDiagnosticTag, "%s took %lld ms", stage,
-                 static_cast<long long>(elapsed_us / 1000));
-        log_clock_memory(stage);
-    };
-    int64_t stage_started_us = esp_timer_get_time();
-    log_clock_memory("create start");
-#endif
     parent_ = parent;
     display_ = parent_ == nullptr ? nullptr : lv_obj_get_display(parent_);
     frame_swapped_ = display_ != nullptr &&
@@ -129,39 +101,21 @@ bool ClockMode::create(lv_obj_t * parent)
     frame_pending_ = false;
     rendered_gear_frame_ = -1;
     diagnostic_static_done_ = false;
-    reset_performance_window(clock_monotonic_us());
+    reset_performance_window();
     initialize_sine();
     initialize_gear_phases();
-#ifdef ESP_PLATFORM
-    log_stage("math initialization", stage_started_us);
-    stage_started_us = esp_timer_get_time();
-#endif
-
     if(!initialize_scene()) {
         destroy();
         return false;
     }
-#ifdef ESP_PLATFORM
-    log_stage("scene initialization", stage_started_us);
-    stage_started_us = esp_timer_get_time();
-#endif
     if(!initialize_sprites()) {
         destroy();
         return false;
     }
-#ifdef ESP_PLATFORM
-    log_stage("sprite initialization", stage_started_us);
-    stage_started_us = esp_timer_get_time();
-#endif
     if(!build_overlay_pixels()) {
         destroy();
         return false;
     }
-#ifdef ESP_PLATFORM
-    log_stage("overlay initialization", stage_started_us);
-    stage_started_us = esp_timer_get_time();
-#endif
-
     if(display_ != nullptr) {
         /* frame_pending_ is cleared by REFR_READY. If any required callback
          * cannot be allocated, fail cleanly instead of leaving rendering
@@ -205,15 +159,8 @@ bool ClockMode::create(lv_obj_t * parent)
         return false;
     }
     created_ = true;
-#ifdef ESP_PLATFORM
-    log_stage("LVGL setup", stage_started_us);
-    stage_started_us = esp_timer_get_time();
-#endif
     last_timer_tick_ = lv_tick_get();
     render_frame();
-#ifdef ESP_PLATFORM
-    log_stage("first render", stage_started_us);
-#endif
     if(suspended_) lv_timer_pause(timer_);
     else lv_timer_ready(timer_);
     return true;
@@ -691,7 +638,6 @@ void ClockMode::render_frame()
         const int64_t render_finished_us = clock_monotonic_us();
         performance_.render_us += render_finished_us - render_started_us;
         ++performance_.rendered_frames;
-        maybe_report_performance(render_finished_us);
         return;
     }
 
@@ -721,7 +667,6 @@ void ClockMode::render_frame()
     const int64_t render_finished_us = clock_monotonic_us();
     performance_.render_us += render_finished_us - render_started_us;
     ++performance_.rendered_frames;
-    maybe_report_performance(render_finished_us);
 }
 
 void ClockMode::reset_dirty()
@@ -940,79 +885,9 @@ void ClockMode::submit_dirty()
     reset_dirty();
 }
 
-void ClockMode::maybe_report_performance(int64_t now_us)
-{
-    const int64_t elapsed_us = now_us - performance_window_started_us_;
-    if(elapsed_us < kPerformanceReportUs) return;
-
-    const PerformanceWindow & p = performance_;
-    const uint64_t elapsed = static_cast<uint64_t>(elapsed_us);
-    const uint64_t frames = p.rendered_frames;
-    const uint64_t presented_frames = p.presented_frames;
-    const uint64_t refreshes = p.refresh_count;
-    const uint64_t flushes = p.flush_count;
-    const uint64_t fps = presented_frames * 1000000ull / elapsed;
-    const uint64_t render_fps = frames * 1000000ull / elapsed;
-    const uint64_t refresh_fps = refreshes * 1000000ull / elapsed;
-    const uint64_t stage_us = p.composition_us + p.sprite_us + p.hand_us +
-                              p.diff_us + p.invalidation_us;
-    const uint64_t cpu_us = frames == 0 ? 0 : stage_us / frames;
-    const uint64_t render_us = frames == 0 ? 0 : p.render_us / frames;
-    const uint64_t other_us = frames == 0 || p.render_us <= stage_us ? 0 :
-        (p.render_us - stage_us) / frames;
-    const uint64_t compose_us = frames == 0 ? 0 : p.composition_us / frames;
-    const uint64_t sprite_us = frames == 0 ? 0 : p.sprite_us / frames;
-    const uint64_t hand_us = frames == 0 ? 0 : p.hand_us / frames;
-    const uint64_t diff_us = frames == 0 ? 0 : p.diff_us / frames;
-    const uint64_t invalidation_us = frames == 0 ? 0 : p.invalidation_us / frames;
-    const uint64_t refresh_us = refreshes == 0 ? 0 : p.refresh_us / refreshes;
-    const uint64_t flush_avg_us = flushes == 0 ? 0 : p.flush_us / flushes;
-    /* This is callback occupancy, not a logic-analyzer measurement of SCK.
-     * flush_bytes is the LVGL area payload before driver rotation/padding,
-     * commands and bus gaps. */
-    const uint64_t flush_callback_percent = p.flush_us * 100ull / elapsed;
-    const uint64_t changed_px = frames == 0 ? 0 : p.changed_pixels / frames;
-    const uint64_t dirty_px = frames == 0 ? 0 : p.dirty_pixels / frames;
-    const uint64_t rects = frames == 0 ? 0 : p.dirty_rectangles / frames;
-    const uint64_t flush_bytes = p.flush_bytes;
-    const uint64_t delta_bytes = p.gear_delta_bytes;
-    const uint64_t delta_tiles = p.gear_delta_tiles;
-    char report[1024];
-    std::snprintf(report, sizeof(report),
-                  "perf fps=%llu render_fps=%llu refresh_fps=%llu render_us=%llu refresh_us=%llu "
-                  "cpu_us=%llu other_us=%llu compose_us=%llu sprite_us=%llu hand_us=%llu "
-                  "diff_us=%llu invalid_us=%llu flush_avg_us=%llu flush_max_us=%llu "
-                  "flush_total_us=%llu flush_n=%llu flush_callback_pct=%llu%% changed_px=%llu "
-                  "dirty_px=%llu rects=%llu flush_payload_bytes=%llu full=%llu/%llu "
-                  "delta_bytes=%llu delta_tiles=%llu",
-                  static_cast<unsigned long long>(fps), static_cast<unsigned long long>(render_fps),
-                  static_cast<unsigned long long>(refresh_fps), static_cast<unsigned long long>(render_us),
-                  static_cast<unsigned long long>(refresh_us), static_cast<unsigned long long>(cpu_us),
-                  static_cast<unsigned long long>(other_us), static_cast<unsigned long long>(compose_us),
-                  static_cast<unsigned long long>(sprite_us), static_cast<unsigned long long>(hand_us),
-                  static_cast<unsigned long long>(diff_us), static_cast<unsigned long long>(invalidation_us),
-                  static_cast<unsigned long long>(flush_avg_us),
-                  static_cast<unsigned long long>(p.flush_max_us),
-                  static_cast<unsigned long long>(p.flush_us), static_cast<unsigned long long>(flushes),
-                  static_cast<unsigned long long>(flush_callback_percent),
-                  static_cast<unsigned long long>(changed_px), static_cast<unsigned long long>(dirty_px),
-                  static_cast<unsigned long long>(rects), static_cast<unsigned long long>(flush_bytes),
-                  static_cast<unsigned long long>(p.full_invalidations),
-                  static_cast<unsigned long long>(p.full_flushes),
-                  static_cast<unsigned long long>(delta_bytes),
-                  static_cast<unsigned long long>(delta_tiles));
-#ifdef ESP_PLATFORM
-    ESP_LOGI(kClockDiagnosticTag, "%s", report);
-#else
-    std::fprintf(stderr, "clock %s\n", report);
-#endif
-    reset_performance_window(now_us);
-}
-
-void ClockMode::reset_performance_window(int64_t now_us)
+void ClockMode::reset_performance_window()
 {
     performance_ = PerformanceWindow{};
-    performance_window_started_us_ = now_us;
     flush_started_us_ = 0;
     refresh_started_us_ = 0;
     flush_area_pixels_ = 0;
@@ -1142,7 +1017,7 @@ void ClockMode::set_suspended(bool suspended)
     if(suspended_ == suspended) return;
     suspended_ = suspended;
     /* Do not charge the suspended interval to the next performance window. */
-    reset_performance_window(clock_monotonic_us());
+    reset_performance_window();
     if(timer_ == nullptr) return;
     if(suspended_) {
         lv_timer_pause(timer_);

@@ -174,7 +174,6 @@ private:
     bool diagnostic_static_done_ = false;
 
     PerformanceWindow performance_{};
-    int64_t performance_window_started_us_ = 0;
     int64_t flush_started_us_ = 0;
     int64_t refresh_started_us_ = 0;
     uint32_t flush_area_pixels_ = 0;
@@ -209,8 +208,7 @@ private:
     bool merge_dirty_rectangles();
     void submit_dirty();
     void advance_timer(uint32_t elapsed_ms);
-    void maybe_report_performance(int64_t now_us);
-    void reset_performance_window(int64_t now_us);
+    void reset_performance_window();
     void reset_flush_coverage();
     void record_flush_area(const lv_area_t & area);
     bool flush_coverage_is_full() const;
