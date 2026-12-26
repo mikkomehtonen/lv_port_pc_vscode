@@ -48,18 +48,53 @@ private:
     static constexpr uint32_t kBalanceStep =
         static_cast<uint32_t>((static_cast<uint64_t>(kAnimationStepUs) * kClockFullTurn) /
                               kBalancePeriodUs);
-    static constexpr int32_t kDirtyCellSize = 24;
-    static constexpr int32_t kDirtyCellColumns = (kWidth + kDirtyCellSize - 1) / kDirtyCellSize;
-    static constexpr int32_t kDirtyCellRows = (kHeight + kDirtyCellSize - 1) / kDirtyCellSize;
-    static constexpr int32_t kDirtyCellCount = kDirtyCellColumns * kDirtyCellRows;
+
+    /* Four-pixel damage tiles keep the common case tight. Coarser tiles are
+     * used only when a frame would exceed the invalidation-area budget. */
+    static constexpr int32_t kDirtyCellSize = kClockDamageCellSize;
+    static constexpr int32_t kDirtyCellColumns = kClockDamageColumns;
+    static constexpr int32_t kDirtyCellRows = kClockDamageRows;
+    static constexpr int32_t kDirtyCellCount = kClockDamageTileCount;
+    static constexpr uint32_t kMaxDirtyRects = 128;
+    static constexpr uint32_t kMaxBuilderRects = 256;
+    static constexpr int32_t kMergeSlackPixels = 64;
+    static constexpr uint32_t kGearUpdateInterval = 2;
+    static constexpr int32_t kFlushCoverageWords = (kWidth + 63) / 64;
 #ifdef LV_INV_BUF_SIZE
-    static_assert(kDirtyCellCount < LV_INV_BUF_SIZE,
-                  "Clock dirty grid must leave room in LVGL's invalidation buffer");
+    static_assert(2 * kMaxDirtyRects <= LV_INV_BUF_SIZE,
+                  "Clock dirty rectangles must leave room for a pending frame");
 #endif
+
+    struct DirtyRect {
+        int16_t x1 = 0;
+        int16_t y1 = 0;
+        int16_t x2 = 0;
+        int16_t y2 = 0;
+    };
+
+    struct PerformanceWindow {
+        uint64_t rendered_frames = 0;
+        uint64_t presented_frames = 0;
+        uint64_t refresh_count = 0;
+        uint64_t flush_count = 0;
+        uint64_t flush_bytes = 0;
+        uint64_t composition_us = 0;
+        uint64_t sprite_us = 0;
+        uint64_t hand_us = 0;
+        uint64_t diff_us = 0;
+        uint64_t invalidation_us = 0;
+        uint64_t flush_us = 0;
+        uint64_t changed_pixels = 0;
+        uint64_t dirty_pixels = 0;
+        uint64_t dirty_rectangles = 0;
+        uint64_t full_invalidations = 0;
+        uint64_t full_flushes = 0;
+    };
 
     lv_obj_t * parent_ = nullptr;
     lv_obj_t * image_ = nullptr;
     lv_timer_t * timer_ = nullptr;
+    lv_display_t * display_ = nullptr;
     uint16_t * background_ = nullptr;
     uint16_t * frame_ = nullptr;
     ClockSprite gears_[kClockGearCount]{};
@@ -80,17 +115,39 @@ private:
     bool time_valid_ = false;
     ClockHandAngles hand_angles_{};
 
+    /* The scratch buffer contains the previous complete image. Only damaged
+     * tiles are restored and recomposed; the displayed frame remains in frame_. */
+    uint32_t rendered_gear_angles_[kClockGearCount]{};
+    int32_t rendered_balance_angle_ = 0;
+    ClockHandAngles rendered_hand_angles_{};
+    lv_area_t rendered_hand_areas_[3]{};
+    bool frame_valid_ = false;
+    bool force_redraw_ = false;
+    bool frame_pending_ = false;
+
+    uint8_t damage_tiles_[kDirtyCellCount]{};
+    uint8_t changed_tiles_[kDirtyCellCount]{};
+    DirtyRect dirty_rects_[kMaxBuilderRects]{};
+    uint32_t dirty_rect_count_ = 0;
+    bool damage_any_ = false;
+
     uint32_t timer_remainder_us_ = 0;
     uint32_t last_timer_tick_ = 0;
     uint32_t tick_count_ = 0;
-    int16_t dirty_x1_[kDirtyCellCount]{};
-    int16_t dirty_y1_[kDirtyCellCount]{};
-    int16_t dirty_x2_[kDirtyCellCount]{};
-    int16_t dirty_y2_[kDirtyCellCount]{};
     bool created_ = false;
     bool suspended_ = false;
 
+    PerformanceWindow performance_{};
+    int64_t performance_window_started_us_ = 0;
+    int64_t flush_started_us_ = 0;
+    uint32_t flush_area_pixels_ = 0;
+    /* One bit per pixel is enough to recognize full-screen refreshes split
+     * into strips. This is coverage metadata, not another framebuffer. */
+    uint64_t flush_coverage_[kHeight][kFlushCoverageWords]{};
+    bool refresh_has_flush_ = false;
+
     static void timer_callback(lv_timer_t * timer);
+    static void display_event_callback(lv_event_t * event);
 
     bool initialize_scene();
     bool initialize_sprites();
@@ -100,10 +157,22 @@ private:
     void update_time();
     void compute_gear_angles();
     void render_frame();
+    void compose_full_frame();
+    void compose_local_frame();
+    void restore_damage();
+    void redraw_damage();
+    void diff_damage();
     void reset_dirty();
-    void add_dirty_pixel(int32_t x, int32_t y);
+    void add_damage_area(const lv_area_t & area);
+    bool build_dirty_rectangles(int32_t cell_size);
+    bool merge_dirty_rectangles();
     void submit_dirty();
     void advance_timer(uint32_t elapsed_ms);
+    void maybe_report_performance(int64_t now_us);
+    void reset_performance_window(int64_t now_us);
+    void reset_flush_coverage();
+    void record_flush_area(const lv_area_t & area);
+    bool flush_coverage_is_full() const;
 
     static bool read_system_time(ClockTime & time);
     static ClockHandAngles calculate_hand_angles(int hour, int minute,

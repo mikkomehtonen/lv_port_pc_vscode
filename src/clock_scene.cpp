@@ -12,10 +12,13 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr int32_t kQ15 = 32768;
 
-struct Point {
-    double x;
-    double y;
+template<typename T>
+struct BasicPoint {
+    T x;
+    T y;
 };
+using Point = BasicPoint<double>;
+using HandPoint = BasicPoint<float>;
 
 Color rgb(int r, int g, int b)
 {
@@ -29,9 +32,10 @@ Color adjust(Color value, int amount)
     return rgb(value.r + amount, value.g + amount, value.b + amount);
 }
 
-Color mix(Color a, Color b, double amount)
+template<typename T>
+Color mix(Color a, Color b, T amount)
 {
-    amount = std::max(0.0, std::min(1.0, amount));
+    amount = std::max(T(0), std::min(T(1), amount));
     return rgb(static_cast<int>(a.r + (static_cast<int>(b.r) - a.r) * amount),
                static_cast<int>(a.g + (static_cast<int>(b.g) - a.g) * amount),
                static_cast<int>(a.b + (static_cast<int>(b.b) - a.b) * amount));
@@ -57,9 +61,21 @@ Point polar(double radius, double degrees, double center_x = kClockCenterX + 0.5
                  center_y + radius * std::sin(radians)};
 }
 
-Point operator+(Point a, Point b) { return Point{a.x + b.x, a.y + b.y}; }
-Point operator-(Point a, Point b) { return Point{a.x - b.x, a.y - b.y}; }
-Point operator*(Point a, double scale) { return Point{a.x * scale, a.y * scale}; }
+template<typename T>
+BasicPoint<T> operator+(BasicPoint<T> a, BasicPoint<T> b)
+{
+    return BasicPoint<T>{a.x + b.x, a.y + b.y};
+}
+template<typename T>
+BasicPoint<T> operator-(BasicPoint<T> a, BasicPoint<T> b)
+{
+    return BasicPoint<T>{a.x - b.x, a.y - b.y};
+}
+template<typename T, typename S>
+BasicPoint<T> operator*(BasicPoint<T> a, S scale)
+{
+    return BasicPoint<T>{static_cast<T>(a.x * scale), static_cast<T>(a.y * scale)};
+}
 
 lv_area_t clipped_area(double min_x, double min_y, double max_x, double max_y)
 {
@@ -73,80 +89,86 @@ lv_area_t clipped_area(double min_x, double min_y, double max_x, double max_y)
     return area;
 }
 
-class Canvas {
+template<typename T>
+class BasicCanvas {
 public:
-    explicit Canvas(uint16_t * pixels) : pixels_(pixels) {}
+    explicit BasicCanvas(uint16_t * pixels, const uint8_t * damage_mask = nullptr)
+        : pixels_(pixels), damage_mask_(damage_mask) {}
 
     void blend(int x, int y, Color tint, int alpha = 255)
     {
         if(pixels_ == nullptr || alpha <= 0 || x < 0 || y < 0 ||
            x >= kClockWidth || y >= kClockHeight) return;
-        const double dx = x + 0.5 - kClockCenterX;
-        const double dy = y + 0.5 - kClockCenterY;
-        if(dx * dx + dy * dy > 180.0 * 180.0) return;
+        const T dx = static_cast<T>(x) + T(0.5) - static_cast<T>(kClockCenterX);
+        const T dy = static_cast<T>(y) + T(0.5) - static_cast<T>(kClockCenterY);
+        if(dx * dx + dy * dy > T(180.0) * T(180.0)) return;
+        if(damage_mask_ != nullptr &&
+           damage_mask_[(y / kClockDamageCellSize) * kClockDamageColumns +
+                        x / kClockDamageCellSize] == 0) return;
         alpha = std::min(255, alpha);
         blend_pixel(&pixels_[y * kClockWidth + x], tint, static_cast<uint8_t>(alpha));
     }
 
-    void circle(double cx, double cy, double radius, Color tint, int alpha = 255)
+    void circle(T cx, T cy, T radius, Color tint, int alpha = 255)
     {
-        const int extent = static_cast<int>(std::ceil(radius + 1.0));
+        const int extent = static_cast<int>(std::ceil(radius + T(1.0)));
         for(int y = std::max(0, static_cast<int>(std::floor(cy)) - extent);
             y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
             for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
                 x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
-                const double distance = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
-                const double coverage = std::max(0.0, std::min(1.0, radius + 0.5 - distance));
+                const T distance = std::hypot(static_cast<T>(x) + T(0.5) - cx,
+                                              static_cast<T>(y) + T(0.5) - cy);
+                const T coverage = std::max(T(0), std::min(T(1), radius + T(0.5) - distance));
                 blend(x, y, tint, static_cast<int>(alpha * coverage));
             }
         }
     }
 
-    void ring(double cx, double cy, double radius, double width, Color tint, int alpha = 255)
+    void ring(T cx, T cy, T radius, T width, Color tint, int alpha = 255)
     {
-        const int extent = static_cast<int>(std::ceil(radius + width * 0.5 + 1.0));
+        const int extent = static_cast<int>(std::ceil(radius + width * T(0.5) + T(1.0)));
         for(int y = std::max(0, static_cast<int>(std::floor(cy)) - extent);
             y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
             for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
                 x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
-                const double distance = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
-                const double coverage = std::max(0.0, std::min(1.0,
-                    width * 0.5 + 0.5 - std::fabs(distance - radius)));
+                const T distance = std::hypot(static_cast<T>(x) + T(0.5) - cx,
+                                              static_cast<T>(y) + T(0.5) - cy);
+                const T coverage = std::max(T(0), std::min(T(1),
+                    width * T(0.5) + T(0.5) - std::fabs(distance - radius)));
                 blend(x, y, tint, static_cast<int>(alpha * coverage));
             }
         }
     }
 
-    void metal_ring(double cx, double cy, double radius, double width,
-                    Color dark, Color light)
+    void metal_ring(T cx, T cy, T radius, T width, Color dark, Color light)
     {
-        const int extent = static_cast<int>(std::ceil(radius + width * 0.5 + 1.0));
+        const int extent = static_cast<int>(std::ceil(radius + width * T(0.5) + T(1.0)));
         for(int y = std::max(0, static_cast<int>(std::floor(cy)) - extent);
             y <= std::min<int>(kClockHeight - 1, static_cast<int>(std::ceil(cy)) + extent); ++y) {
             for(int x = std::max(0, static_cast<int>(std::floor(cx)) - extent);
                 x <= std::min<int>(kClockWidth - 1, static_cast<int>(std::ceil(cx)) + extent); ++x) {
-                const double dx = x + 0.5 - cx;
-                const double dy = y + 0.5 - cy;
-                const double distance = std::hypot(dx, dy);
-                if(distance < 0.001) continue;
-                const double coverage = std::max(0.0, std::min(1.0,
-                    width * 0.5 + 0.5 - std::fabs(distance - radius)));
-                if(coverage <= 0.0) continue;
-                const double illumination = std::max(0.0, std::min(1.0,
-                    0.50 - 0.30 * dx / distance - 0.42 * dy / distance));
+                const T dx = static_cast<T>(x) + T(0.5) - cx;
+                const T dy = static_cast<T>(y) + T(0.5) - cy;
+                const T distance = std::hypot(dx, dy);
+                if(distance < T(0.001)) continue;
+                const T coverage = std::max(T(0), std::min(T(1),
+                    width * T(0.5) + T(0.5) - std::fabs(distance - radius)));
+                if(coverage <= T(0)) continue;
+                const T illumination = std::max(T(0), std::min(T(1),
+                    T(0.50) - T(0.30) * dx / distance - T(0.42) * dy / distance));
                 Color tint = mix(dark, light, illumination);
                 tint = adjust(tint, static_cast<int>(hash(x, y) & 3u) - 1);
-                blend(x, y, tint, static_cast<int>(255.0 * coverage));
+                blend(x, y, tint, static_cast<int>(T(255) * coverage));
             }
         }
     }
 
-    void line(Point a, Point b, double width, Color tint, int alpha = 255)
+    void line(BasicPoint<T> a, BasicPoint<T> b, T width, Color tint, int alpha = 255)
     {
-        const double dx = b.x - a.x;
-        const double dy = b.y - a.y;
-        const double length_squared = dx * dx + dy * dy;
-        const int pad = static_cast<int>(std::ceil(width * 0.5 + 2.0));
+        const T dx = b.x - a.x;
+        const T dy = b.y - a.y;
+        const T length_squared = dx * dx + dy * dy;
+        const int pad = static_cast<int>(std::ceil(width * T(0.5) + T(2.0)));
         const int min_x = std::max(0, static_cast<int>(std::floor(std::min(a.x, b.x))) - pad);
         const int max_x = std::min<int>(kClockWidth - 1,
                                    static_cast<int>(std::ceil(std::max(a.x, b.x))) + pad);
@@ -155,16 +177,18 @@ public:
                                    static_cast<int>(std::ceil(std::max(a.y, b.y))) + pad);
         for(int y = min_y; y <= max_y; ++y) {
             for(int x = min_x; x <= max_x; ++x) {
-                double t = 0.0;
-                if(length_squared > 0.0) {
-                    t = ((x + 0.5 - a.x) * dx + (y + 0.5 - a.y) * dy) / length_squared;
-                    t = std::max(0.0, std::min(1.0, t));
+                T t = T(0);
+                if(length_squared > T(0)) {
+                    t = ((static_cast<T>(x) + T(0.5) - a.x) * dx +
+                         (static_cast<T>(y) + T(0.5) - a.y) * dy) / length_squared;
+                    t = std::max(T(0), std::min(T(1), t));
                 }
-                const double nearest_x = a.x + t * dx;
-                const double nearest_y = a.y + t * dy;
-                const double distance = std::hypot(x + 0.5 - nearest_x, y + 0.5 - nearest_y);
-                const double coverage = std::max(0.0, std::min(1.0,
-                    width * 0.5 + 0.5 - distance));
+                const T nearest_x = a.x + t * dx;
+                const T nearest_y = a.y + t * dy;
+                const T distance = std::hypot(static_cast<T>(x) + T(0.5) - nearest_x,
+                                              static_cast<T>(y) + T(0.5) - nearest_y);
+                const T coverage = std::max(T(0), std::min(T(1),
+                    width * T(0.5) + T(0.5) - distance));
                 blend(x, y, tint, static_cast<int>(alpha * coverage));
             }
         }
@@ -172,7 +196,11 @@ public:
 
 private:
     uint16_t * pixels_;
+    const uint8_t * damage_mask_;
 };
+
+using Canvas = BasicCanvas<double>;
+using HandCanvas = BasicCanvas<float>;
 
 void draw_screw(Canvas & canvas, double x, double y, double radius = 4.0)
 {
@@ -240,12 +268,13 @@ void draw_bridge(Canvas & canvas, Point a, Point b, bool brass = false)
 
 /* Keep the ruby highlight separate from the dark chaton so it remains visible
  * at the small sizes used on the 360px panel. */
-void draw_ruby(Canvas & canvas, double x, double y, double radius)
+template<typename CanvasType, typename T>
+void draw_ruby(CanvasType & canvas, T x, T y, T radius)
 {
     canvas.circle(x, y, radius, rgb(74, 10, 24), 255);
-    canvas.circle(x, y, radius * 0.78, rgb(166, 30, 60), 255);
-    canvas.circle(x - radius * 0.25, y - radius * 0.25,
-                  std::max(0.8, radius * 0.25), rgb(244, 168, 174), 235);
+    canvas.circle(x, y, radius * T(0.78), rgb(166, 30, 60), 255);
+    canvas.circle(x - radius * T(0.25), y - radius * T(0.25),
+                  std::max(T(0.8), radius * T(0.25)), rgb(244, 168, 174), 235);
 }
 
 void draw_bearing_with_ruby(Canvas & canvas, double x, double y, double radius = 8.0)
@@ -416,20 +445,44 @@ SpriteParams balance_params()
                         kClockBalanceRadius - 5, 5, 0, 3, 2, true};
 }
 
-Point hand_direction(int32_t angle, const int16_t * sine)
+template<typename T>
+BasicPoint<T> hand_direction(int32_t angle, const int16_t * sine)
 {
     const uint32_t wrapped = static_cast<uint32_t>(angle) & (kClockFullTurn - 1);
     const int32_t index = static_cast<int32_t>(wrapped >> 5) & (kClockSineCount - 1);
     /* sine(a + 90 degrees) is cosine(a). */
     const int32_t cosine_index = (index + kClockSineCount / 4) & (kClockSineCount - 1);
-    return Point{static_cast<double>(sine[index]) / 32767.0,
-                 -static_cast<double>(sine[cosine_index]) / 32767.0};
+    return BasicPoint<T>{static_cast<T>(sine[index]) / T(32767.0),
+                         -static_cast<T>(sine[cosine_index]) / T(32767.0)};
 }
 
-Point hand_perpendicular(int32_t angle, const int16_t * sine)
+template<typename T>
+BasicPoint<T> hand_perpendicular(int32_t angle, const int16_t * sine)
 {
-    const Point direction = hand_direction(angle, sine);
-    return Point{-direction.y, direction.x};
+    const BasicPoint<T> direction = hand_direction<T>(angle, sine);
+    return BasicPoint<T>{-direction.y, direction.x};
+}
+
+struct HandDimensions {
+    float length;
+    float tail_length;
+    float width;
+};
+
+HandDimensions hand_dimensions(ClockHand hand)
+{
+    if(hand == ClockHand::Minute) return HandDimensions{126.0f, 22.0f, 5.0f};
+    if(hand == ClockHand::Second) return HandDimensions{151.0f, 28.0f, 1.25f};
+    return HandDimensions{88.0f, 18.0f, 7.0f};
+}
+
+template<typename T>
+lv_area_t hand_bounds(const BasicPoint<T> & tail, const BasicPoint<T> & tip, T padding)
+{
+    return clipped_area(std::min(tail.x, tip.x) - padding,
+                        std::min(tail.y, tip.y) - padding,
+                        std::max(tail.x, tip.x) + padding,
+                        std::max(tail.y, tip.y) + padding);
 }
 
 } /* namespace */
@@ -462,7 +515,7 @@ bool clock_build_sprites(uint32_t * storage, ClockSprite * gears, ClockSprite * 
 
 void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t center_x,
                        int32_t center_y, int32_t angle, const int16_t * sine,
-                       int32_t clip_radius)
+                       int32_t clip_radius, const uint8_t * damage_mask)
 {
     if(frame == nullptr || sprite.pixels == nullptr || sine == nullptr) return;
     const uint32_t wrapped = static_cast<uint32_t>(angle) & (kClockFullTurn - 1);
@@ -475,17 +528,25 @@ void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t cen
     for(int32_t y = center_y - extent; y <= center_y + extent; ++y) {
         if(y < 0 || y >= kClockHeight) continue;
         const int32_t dy = y - center_y;
-        for(int32_t x = center_x - extent; x <= center_x + extent; ++x) {
+        const int32_t first_x = center_x - extent;
+        /* Advance the fixed-point source coordinates by one pixel instead of
+         * performing four multiplications for every destination pixel. */
+        for(int32_t x = first_x,
+                    map_x = cosine_value * -extent + sine_value * dy,
+                    map_y = sine_value * extent + cosine_value * dy;
+            x <= center_x + extent;
+            ++x, map_x += cosine_value, map_y -= sine_value) {
             if(x < 0 || x >= kClockWidth) continue;
+            if(damage_mask != nullptr &&
+               damage_mask[(y / kClockDamageCellSize) * kClockDamageColumns +
+                           x / kClockDamageCellSize] == 0) continue;
             const int32_t dx = x - center_x;
             const int32_t clip_dx = x + 0.5 - kClockCenterX;
             const int32_t clip_dy = y + 0.5 - kClockCenterY;
             if(clip_dx * clip_dx + clip_dy * clip_dy > clip_radius * clip_radius) continue;
             if(dx * dx + dy * dy > extent * extent) continue;
-            const int32_t source_x = sprite.center +
-                ((cosine_value * dx + sine_value * dy) >> 15);
-            const int32_t source_y = sprite.center +
-                ((-sine_value * dx + cosine_value * dy) >> 15);
+            const int32_t source_x = sprite.center + (map_x >> 15);
+            const int32_t source_y = sprite.center + (map_y >> 15);
             if(source_x < 0 || source_y < 0 || source_x >= sprite.width ||
                source_y >= sprite.height) continue;
             const uint32_t pixel = sprite.pixels[source_y * sprite.width + source_x];
@@ -496,6 +557,77 @@ void clock_draw_sprite(uint16_t * frame, const ClockSprite & sprite, int32_t cen
             else blend_pixel(&frame[y * kClockWidth + x], unpack_color(color), alpha);
         }
     }
+}
+
+bool clock_sprite_damage(const ClockSprite & sprite, int32_t center_x, int32_t center_y,
+                         int32_t old_angle, int32_t new_angle, const int16_t * sine,
+                         int32_t clip_radius, uint8_t * damage_mask)
+{
+    if(sprite.pixels == nullptr || sine == nullptr || damage_mask == nullptr) return false;
+    const auto maps = [&](int32_t angle, int32_t & sine_value, int32_t & cosine_value) {
+        const uint32_t wrapped = static_cast<uint32_t>(angle) & (kClockFullTurn - 1);
+        const int32_t index = static_cast<int32_t>(wrapped >> 5) & (kClockSineCount - 1);
+        sine_value = sine[index];
+        cosine_value = sine[(index + kClockSineCount / 4) & (kClockSineCount - 1)];
+    };
+    int32_t old_sine = 0;
+    int32_t old_cosine = 0;
+    int32_t new_sine = 0;
+    int32_t new_cosine = 0;
+    maps(old_angle, old_sine, old_cosine);
+    maps(new_angle, new_sine, new_cosine);
+
+    const int32_t extent = sprite.center;
+    bool changed = false;
+    for(int32_t y = center_y - extent; y <= center_y + extent; ++y) {
+        if(y < 0 || y >= kClockHeight) continue;
+        const int32_t dy = y - center_y;
+        int32_t old_map_x = old_cosine * -extent + old_sine * dy;
+        int32_t old_map_y = old_sine * extent + old_cosine * dy;
+        int32_t new_map_x = new_cosine * -extent + new_sine * dy;
+        int32_t new_map_y = new_sine * extent + new_cosine * dy;
+        for(int32_t x = center_x - extent; x <= center_x + extent; ++x) {
+            if(x < 0 || x >= kClockWidth) {
+                old_map_x += old_cosine;
+                old_map_y -= old_sine;
+                new_map_x += new_cosine;
+                new_map_y -= new_sine;
+                continue;
+            }
+            const int32_t dx = x - center_x;
+            const int32_t clip_dx = x + 0.5 - kClockCenterX;
+            const int32_t clip_dy = y + 0.5 - kClockCenterY;
+            const bool visible = clip_dx * clip_dx + clip_dy * clip_dy <=
+                                 clip_radius * clip_radius &&
+                                 dx * dx + dy * dy <= extent * extent;
+            uint32_t old_pixel = 0;
+            uint32_t new_pixel = 0;
+            if(visible) {
+                const int32_t old_x = sprite.center + (old_map_x >> 15);
+                const int32_t old_y = sprite.center + (old_map_y >> 15);
+                const int32_t new_x = sprite.center + (new_map_x >> 15);
+                const int32_t new_y = sprite.center + (new_map_y >> 15);
+                if(old_x >= 0 && old_y >= 0 && old_x < sprite.width && old_y < sprite.height) {
+                    old_pixel = sprite.pixels[old_y * sprite.width + old_x];
+                    if((old_pixel >> 24) == 0) old_pixel = 0;
+                }
+                if(new_x >= 0 && new_y >= 0 && new_x < sprite.width && new_y < sprite.height) {
+                    new_pixel = sprite.pixels[new_y * sprite.width + new_x];
+                    if((new_pixel >> 24) == 0) new_pixel = 0;
+                }
+            }
+            if(old_pixel != new_pixel) {
+                damage_mask[(y / kClockDamageCellSize) * kClockDamageColumns +
+                            x / kClockDamageCellSize] = 1;
+                changed = true;
+            }
+            old_map_x += old_cosine;
+            old_map_y -= old_sine;
+            new_map_x += new_cosine;
+            new_map_y -= new_sine;
+        }
+    }
+    return changed;
 }
 
 void render_clock_scene(uint16_t * pixels)
@@ -586,41 +718,48 @@ void draw_clock_overlays(uint16_t * pixels)
     draw_screw(canvas, 302.5, 174.5, 4.2);
 }
 
+lv_area_t clock_hand_area(ClockHand hand, int32_t angle, const int16_t * sine)
+{
+    if(sine == nullptr) return clipped_area(0, 0, -1, -1);
+    const HandDimensions dimensions = hand_dimensions(hand);
+    const HandPoint center{kClockCenterX + 0.5f, kClockCenterY + 0.5f};
+    const HandPoint direction = hand_direction<float>(angle, sine);
+    const HandPoint tail = center - direction * dimensions.tail_length;
+    const HandPoint tip = center + direction * dimensions.length;
+    const float padding = hand == ClockHand::Second ? 7.0f : dimensions.width + 5.0f;
+    return hand_bounds(tail, tip, padding);
+}
+
 lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
-                          const int16_t * sine)
+                          const int16_t * sine, const uint8_t * damage_mask)
 {
     if(frame == nullptr || sine == nullptr) return clipped_area(0, 0, -1, -1);
-    Canvas canvas(frame);
-    const Point center{kClockCenterX + 0.5, kClockCenterY + 0.5};
-    const Point direction = hand_direction(angle, sine);
-    const Point perpendicular = hand_perpendicular(angle, sine);
-    double length = 88.0;
-    double tail_length = 18.0;
-    double width = 7.0;
+    HandCanvas canvas(frame, damage_mask);
+    const HandDimensions dimensions = hand_dimensions(hand);
+    const float length = dimensions.length;
+    const float tail_length = dimensions.tail_length;
+    const float width = dimensions.width;
+    const HandPoint center{kClockCenterX + 0.5f, kClockCenterY + 0.5f};
+    const HandPoint direction = hand_direction<float>(angle, sine);
+    const HandPoint perpendicular = hand_perpendicular<float>(angle, sine);
     Color base = rgb(211, 169, 93);
     Color light = rgb(250, 224, 165);
     Color dark = rgb(70, 48, 23);
     if(hand == ClockHand::Minute) {
-        length = 126.0;
-        tail_length = 22.0;
-        width = 5.0;
         base = rgb(184, 199, 202);
         light = rgb(242, 247, 241);
         dark = rgb(50, 65, 72);
     }
     else if(hand == ClockHand::Second) {
-        length = 151.0;
-        tail_length = 28.0;
-        width = 1.25;
         base = rgb(70, 145, 177);
         light = rgb(174, 220, 229);
         dark = rgb(20, 50, 72);
     }
 
-    const Point tail = center - direction * tail_length;
-    const Point shoulder = center + direction * (length - 14.0);
-    const Point tip = center + direction * length;
-    const Point shadow{2.0, 3.0};
+    const HandPoint tail = center - direction * tail_length;
+    const HandPoint shoulder = center + direction * (length - 14.0f);
+    const HandPoint tip = center + direction * length;
+    const HandPoint shadow{2.0f, 3.0f};
     if(hand == ClockHand::Second) {
         canvas.line(tail + shadow, tip + shadow, 2.4, rgb(0, 3, 6), 155);
         canvas.line(tail, tip, 2.0, dark, 245);
@@ -634,36 +773,33 @@ lv_area_t clock_draw_hand(uint16_t * frame, ClockHand hand, int32_t angle,
     }
     else {
         canvas.line(tail + shadow, tip + shadow, width + 2.0, rgb(0, 3, 5), 165);
-        canvas.line(tail, center - direction * 4.0, width * 0.65, dark, 255);
-        canvas.line(center - direction * 4.0, shoulder, width + 1.5, dark, 255);
-        canvas.line(center - direction * 4.0, shoulder, width, base, 255);
-        canvas.line(shoulder, tip, std::max(1.1, width * 0.28), light, 255);
-        canvas.line(center + perpendicular * (width * 0.22),
-                    shoulder + perpendicular * (width * 0.22), 0.8, light, 215);
-        canvas.circle(tail.x, tail.y, width * 0.42, dark, 255);
-        canvas.circle(tail.x, tail.y, width * 0.28, base, 255);
-        canvas.circle(tip.x, tip.y, std::max(1.0, width * 0.20), light, 245);
+        canvas.line(tail, center - direction * 4.0f, width * 0.65f, dark, 255);
+        canvas.line(center - direction * 4.0f, shoulder, width + 1.5f, dark, 255);
+        canvas.line(center - direction * 4.0f, shoulder, width, base, 255);
+        canvas.line(shoulder, tip, std::max(1.1f, width * 0.28f), light, 255);
+        canvas.line(center + perpendicular * (width * 0.22f),
+                    shoulder + perpendicular * (width * 0.22f), 0.8f, light, 215);
+        canvas.circle(tail.x, tail.y, width * 0.42f, dark, 255);
+        canvas.circle(tail.x, tail.y, width * 0.28f, base, 255);
+        canvas.circle(tip.x, tip.y, std::max(1.0f, width * 0.20f), light, 245);
     }
 
-    const double padding = hand == ClockHand::Second ? 7.0 : width + 5.0;
-    return clipped_area(std::min(tail.x, tip.x) - padding,
-                        std::min(tail.y, tip.y) - padding,
-                        std::max(tail.x, tip.x) + padding,
-                        std::max(tail.y, tip.y) + padding);
+    const float padding = hand == ClockHand::Second ? 7.0f : width + 5.0f;
+    return hand_bounds(tail, tip, padding);
 }
 
-void clock_draw_hub(uint16_t * frame)
+void clock_draw_hub(uint16_t * frame, const uint8_t * damage_mask)
 {
     if(frame == nullptr) return;
-    Canvas canvas(frame);
-    const double x = kClockCenterX + 0.5;
-    const double y = kClockCenterY + 0.5;
-    canvas.circle(x + 2.0, y + 3.0, 16.0, rgb(0, 2, 4), 170);
-    canvas.circle(x, y, 14.0, rgb(20, 28, 32), 255);
-    canvas.metal_ring(x, y, 12.0, 2.2, rgb(42, 52, 57), rgb(211, 219, 214));
-    canvas.circle(x, y, 9.0, rgb(60, 72, 77), 255);
-    canvas.ring(x, y, 7.0, 1.2, rgb(196, 151, 79), 250);
-    draw_ruby(canvas, x, y, 4.2);
+    HandCanvas canvas(frame, damage_mask);
+    const float x = kClockCenterX + 0.5f;
+    const float y = kClockCenterY + 0.5f;
+    canvas.circle(x + 2.0f, y + 3.0f, 16.0f, rgb(0, 2, 4), 170);
+    canvas.circle(x, y, 14.0f, rgb(20, 28, 32), 255);
+    canvas.metal_ring(x, y, 12.0f, 2.2f, rgb(42, 52, 57), rgb(211, 219, 214));
+    canvas.circle(x, y, 9.0f, rgb(60, 72, 77), 255);
+    canvas.ring(x, y, 7.0f, 1.2f, rgb(196, 151, 79), 250);
+    draw_ruby(canvas, x, y, 4.2f);
 }
 
 lv_area_t clock_hub_area()
