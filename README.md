@@ -120,7 +120,8 @@ only takes effect together with `LV_USE_OS`.
 
 ## Application views
 
-The default application starts a procedural Christmas snow globe with a cozy
+The application opens on the LLM inference speedometer described below. A long
+press switches to the snow-globe view: a procedural Christmas scene with a cozy
 cabin, snowy pines, a night sky, and 64 independently moving snowflakes. The
 landscape fills the circular display and uses the physical bezel as its frame.
 A short mouse click, **Space**, or **Enter** starts a 10-second storm with up to
@@ -220,8 +221,9 @@ replaced with the actual Basalt server address before deployment.
 
 ### Embedded ESP32 background
 
-The ESP32 startup copies the checked-in [`src/background.cpp`](src/background.cpp)
-asset into the PSRAM background buffer instead of calling `render_scene()`.
+On the ESP32, creating the snow-globe view copies the checked-in
+[`src/background.cpp`](src/background.cpp) asset into the PSRAM background
+buffer instead of calling `render_scene()`.
 The 259200-byte, 360 × 360 RGB565 array is read-only flash data; the two large
 frame buffers remain in PSRAM. The simulator continues to call `render_scene()`
 directly, and no snowflake, input, display, or connectivity behavior changes.
@@ -269,8 +271,8 @@ the snow globe; the static scene renderer is not called in firmware builds.
 
 Export C code from the LVGL Editor into the [`ui/`](ui/) folder. Its library is
 detected and linked automatically. The default [`src/main.cpp`](src/main.cpp)
-starts the snow globe; to use an exported UI instead, call `ui_init("A:ui")` and
-load one of your screens in place of the snow-globe startup. See
+starts the speedometer; to use an exported UI instead, call `ui_init("A:ui")` and
+load one of your screens in place of the speedometer startup. See
 [using exported C code](https://lvgl.io/docs/pro/integration/using-exported-c-code).
 
 ## Support

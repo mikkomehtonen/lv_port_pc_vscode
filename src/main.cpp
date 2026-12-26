@@ -97,7 +97,7 @@ int main()
     static winter::Application application;
 
     lv_lock();
-    const bool started = application.start(snow_globe, speedometer, UI_ROUND != 0);
+    const bool started = application.start(speedometer, snow_globe, UI_ROUND != 0);
     lv_unlock();
     if(!started) return 1;
 

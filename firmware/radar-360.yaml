@@ -215,7 +215,7 @@ lvgl:
         - lambda: |-
             radar360_initialize();
         - logger.log:
-            format: Snow globe initialization returned
+            format: Application initialization returned
             level: DEBUG
 
 binary_sensor:
