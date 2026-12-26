@@ -139,6 +139,94 @@ void test_peak_move_preserves_lit_arc()
     }
 }
 
+void test_peak_persists_with_visible_fade_floor()
+{
+    SimulatedMetricsProvider provider;
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+
+    mode.update_peak(200.0f);
+    expect(mode.peak_value_ == 200.0f && mode.peak_hold_ticks_ == mode.kPeakHoldTicks,
+           "a new decode peak was not recorded");
+    mode.render_peak();
+    const uint8_t highlighted = mode.drawn_peak_alpha_;
+    expect(highlighted == mode.kPeakHighlightAlpha, "new peak was not highlighted");
+    const lv_area_t original_area = mode.drawn_peak_area_;
+
+    uint8_t previous = highlighted;
+    for(int32_t hold = mode.kPeakFadeTicks; hold >= 0; --hold) {
+        mode.peak_hold_ticks_ = hold;
+        mode.render_peak();
+        expect(mode.drawn_peak_alpha_ <= previous, "peak fade increased brightness");
+        previous = mode.drawn_peak_alpha_;
+    }
+    expect(previous == mode.kPeakAlpha && previous > 0,
+           "expired peak marker did not retain a visible brightness");
+    expect(mode.drawn_peak_value_ == 200.0f, "peak value changed while fading");
+
+    mode.update_peak(100.0f);
+    mode.render_peak();
+    expect(mode.peak_value_ == 200.0f && mode.drawn_peak_alpha_ == mode.kPeakAlpha,
+           "a lower reading replaced or hid the recorded peak");
+    expect(mode.drawn_peak_area_.x1 == original_area.x1 &&
+           mode.drawn_peak_area_.y1 == original_area.y1 &&
+           mode.drawn_peak_area_.x2 == original_area.x2 &&
+           mode.drawn_peak_area_.y2 == original_area.y2,
+           "a lower reading moved the peak marker");
+
+    mode.update_peak(300.0f);
+    expect(mode.peak_value_ == 300.0f && mode.peak_hold_ticks_ == mode.kPeakHoldTicks,
+           "a new peak did not restart the highlight timer");
+    mode.render_peak();
+    const lv_area_t moved_area = mode.peak_area(300.0f);
+    expect(mode.drawn_peak_alpha_ == mode.kPeakHighlightAlpha &&
+           mode.drawn_peak_value_ == 300.0f &&
+           mode.drawn_peak_area_.x1 == moved_area.x1 &&
+           mode.drawn_peak_area_.y1 == moved_area.y1 &&
+           mode.drawn_peak_area_.x2 == moved_area.x2 &&
+           mode.drawn_peak_area_.y2 == moved_area.y2,
+           "new peak did not move and highlight the marker");
+}
+
+void test_peak_ignores_idle_prefill_and_invalid_decode()
+{
+    TestProvider provider;
+    provider.sample = {200.0f, 10000.0f};
+    Fixture fixture(provider);
+    SpeedometerMode & mode = fixture.mode;
+    mode.startup_active_ = false;
+
+    mode.advance();
+    expect(mode.peak_value_ == 200.0f, "valid decode sample was not recorded");
+
+    provider.sample = {0.0f, 1000000.0f};
+    mode.advance();
+    expect(mode.peak_value_ == 200.0f, "idle decode or prefill changed the peak");
+
+    provider.sample = {std::numeric_limits<float>::quiet_NaN(), 0.0f};
+    mode.advance();
+    expect(mode.peak_value_ == 200.0f && mode.target_.decode_tok_s == 0.0f,
+           "NaN decode sample affected the peak");
+
+    provider.sample = {std::numeric_limits<float>::infinity(), 0.0f};
+    mode.advance();
+    expect(mode.peak_value_ == 200.0f && mode.target_.decode_tok_s == 0.0f,
+           "infinite decode sample affected the peak");
+
+    provider.sample = {-50.0f, 500000.0f};
+    mode.advance();
+    expect(mode.peak_value_ == 200.0f, "negative decode sample affected the peak");
+
+    provider.sample = {100.0f, 500000.0f};
+    mode.advance();
+    expect(mode.peak_value_ == 200.0f, "lower decode or prefill sample affected the peak");
+
+    provider.sample = {300.0f, 0.0f};
+    mode.advance();
+    expect(mode.peak_value_ == 300.0f && mode.peak_hold_ticks_ == mode.kPeakHoldTicks,
+           "valid increased decode sample did not update the peak");
+}
+
 void test_arc_dirty_areas_stay_separate()
 {
     SimulatedMetricsProvider provider;
@@ -477,6 +565,8 @@ int main()
     try {
         test_peak_restore_preserves_untouched_pixels();
         test_peak_move_preserves_lit_arc();
+        test_peak_persists_with_visible_fade_floor();
+        test_peak_ignores_idle_prefill_and_invalid_decode();
         test_arc_dirty_areas_stay_separate();
         test_non_finite_samples_are_clamped_to_zero();
         test_timer_accumulates_elapsed_time_with_bounded_catch_up();

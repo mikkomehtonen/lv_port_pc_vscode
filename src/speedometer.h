@@ -48,6 +48,9 @@ private:
     static constexpr int32_t kStartupTicks = 72;
     static constexpr int32_t kNumericIntervalTicks = 5;
     static constexpr int32_t kPeakHoldTicks = 120;
+    static constexpr int32_t kPeakFadeTicks = 30;
+    static constexpr uint8_t kPeakHighlightAlpha = 180;
+    static constexpr uint8_t kPeakAlpha = 90;
     static constexpr int32_t kPeakMaskSize = 20;
     static constexpr float kThinkingBreathSeconds = 2.4f;
     static constexpr int32_t kBytesPerPixel = 2;
@@ -92,6 +95,8 @@ private:
     uint32_t last_timer_tick_ = 0;
     float timer_remainder_ = 0.0f;
 
+    /* The highest valid decode reading lives as long as this mode object.
+     * View destruction and night-mode suspension must not clear it. */
     float peak_value_ = 0;
     int32_t peak_hold_ticks_ = 0;
     float drawn_peak_value_ = -1;

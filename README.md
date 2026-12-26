@@ -148,8 +148,9 @@ image, and framebuffers before creating the other view.
 
 The speedometer shows decode throughput on a damped analog needle (0–500 tok/s,
 one decimal) and prefill throughput on a segmented cyan outer arc (0–20,000
-tok/s, integer). It includes a startup self-test and a peak-hold marker. The
-ranges are compile-time constants (override `RADAR360_DECODE_MAX_TOK_S` and
+tok/s, integer). It includes a startup self-test and a persistent orange peak-decode
+marker that briefly brightens when a new record is reached. The ranges are
+compile-time constants (override `RADAR360_DECODE_MAX_TOK_S` and
 `RADAR360_PREFILL_MAX_TOK_S` at build time). Rendering is independent of the
 metrics provider, so the same instrument works with simulated and live data. A
 violet **THINK** warning lamp in the upper-left gap breathes gently while a

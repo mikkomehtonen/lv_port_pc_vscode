@@ -32,6 +32,12 @@ struct CountingProvider final : winter::MetricsProvider {
     }
 };
 
+struct FixedProvider final : winter::MetricsProvider {
+    winter::MetricsSample sample{};
+
+    winter::MetricsSample update(float) override { return sample; }
+};
+
 int timer_count(const void * user_data)
 {
     int count = 0;
@@ -147,12 +153,63 @@ void test_repeated_view_switching()
     lv_deinit();
 }
 
+void test_peak_survives_view_switching_and_night_mode()
+{
+    lv_init();
+    lv_display_t * display = lv_display_create(360, 360);
+    expect(display != nullptr, "display creation failed");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    static uint8_t draw_buffer[360 * 90 * 2];
+    lv_display_set_buffers(display, draw_buffer, nullptr, sizeof(draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+
+    FixedProvider provider;
+    provider.sample = {275.0f, 50000.0f};
+    winter::SnowGlobeMode snow;
+    winter::SpeedometerMode speedometer(provider);
+    winter::Application application;
+    expect(application.start(speedometer, snow, false), "initial speedometer start failed");
+    speedometer.startup_active_ = false;
+    speedometer.advance();
+    expect(speedometer.peak_value_ == 275.0f, "test peak was not recorded");
+
+    expect(application.switch_view(), "switch to snow globe failed");
+    expect(!speedometer.created_ && speedometer.peak_value_ == 275.0f,
+           "view switch cleared the recorded peak");
+    expect(application.switch_view(), "switch back to speedometer failed");
+    expect(speedometer.created_ && speedometer.peak_value_ == 275.0f,
+           "returning to speedometer cleared the recorded peak");
+    expect(speedometer.drawn_peak_alpha_ == speedometer.kPeakAlpha,
+           "persistent peak marker was not drawn after view recreation");
+    speedometer.startup_tick_ = speedometer.kStartupTicks - 1;
+    speedometer.update_startup();
+    expect(!speedometer.startup_active_ && speedometer.peak_value_ == 275.0f,
+           "startup completion cleared the recorded peak");
+
+    application.button_press(1000);
+    application.update(4000);
+    expect(application.night_mode() && speedometer.peak_value_ == 275.0f,
+           "night mode cleared the recorded peak");
+    application.button_release(4001);
+    application.button_press(5000);
+    expect(!application.night_mode() && speedometer.peak_value_ == 275.0f,
+           "waking from night mode cleared the recorded peak");
+    application.button_release(5001);
+
+    application.destroy();
+    expect(speedometer.peak_value_ == 275.0f, "view destruction cleared the recorded peak");
+    lv_display_delete(display);
+    lv_deinit();
+}
+
 } /* namespace */
 
 int main()
 {
     try {
         test_repeated_view_switching();
+        test_peak_survives_view_switching_and_night_mode();
         std::cout << "view lifecycle tests passed\n";
         return 0;
     }

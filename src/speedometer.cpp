@@ -288,7 +288,8 @@ bool SpeedometerMode::create(lv_obj_t * parent)
     numeric_update_pending_ = false;
     timer_remainder_ = 0.0f;
     target_ = MetricsSample{};
-    peak_value_ = 0.0f;
+    /* Keep peak_value_ across view recreation; only a new mode object (the
+     * device or simulator restart) starts with no recorded peak. */
     peak_hold_ticks_ = 0;
     drawn_peak_value_ = -1.0f;
     drawn_peak_alpha_ = 0;
@@ -386,7 +387,6 @@ void SpeedometerMode::update_startup()
     if(startup_tick_ >= kStartupTicks) {
         startup_active_ = false;
         target_ = MetricsSample{};
-        peak_value_ = 0.0f;
         peak_hold_ticks_ = 0;
     }
 }
@@ -802,8 +802,18 @@ void SpeedometerMode::restore_peak()
 void SpeedometerMode::render_peak(bool force)
 {
     uint8_t alpha = 0;
-    if(peak_hold_ticks_ > 0 && peak_value_ > 0.0f)
-        alpha = static_cast<uint8_t>(peak_hold_ticks_ > 30 ? 180 : peak_hold_ticks_ * 6);
+    if(peak_value_ > 0.0f) {
+        if(peak_hold_ticks_ > kPeakFadeTicks) {
+            alpha = kPeakHighlightAlpha;
+        }
+        else {
+            /* Fade the highlight to a visible resting level instead of
+             * removing the marker when the hold timer expires. */
+            const int32_t hold = std::max<int32_t>(0, peak_hold_ticks_);
+            alpha = static_cast<uint8_t>(kPeakAlpha +
+                (kPeakHighlightAlpha - kPeakAlpha) * hold / kPeakFadeTicks);
+        }
+    }
     if(!force && drawn_peak_alpha_ == alpha &&
        (alpha == 0 || std::fabs(drawn_peak_value_ - peak_value_) < 0.005f)) return;
     if(drawn_peak_alpha_ != 0) restore_peak();
