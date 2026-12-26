@@ -1,22 +1,30 @@
-# LVGL Simulator for VSCode
+# LLM Speedometer for Radar 360
 
-A minimal, ready-to-debug PC simulator for [LVGL](https://github.com/lvgl/lvgl)
-and the [LVGL Editor](https://lvgl.io/pro). It runs LVGL in a desktop window
-(SDL2, or LVGL's own Win32 driver on Windows) so you can build and debug
-embedded GUIs without any hardware.
+An LVGL-based desktop simulator and ESP32-S3 firmware project for visualizing
+LLM inference throughput. The main view is an analog speedometer for decode
+and prefill token rates, with live Basalt metrics and deterministic simulation.
+It also includes Radar 360 display/input support and a snow-globe Christmas
+view as a fun addition.
+
+This project is based on [LVGL](https://github.com/lvgl/lvgl) and the
+[LVGL Editor](https://lvgl.io/pro). The desktop simulator runs LVGL in a window
+(SDL2, or LVGL's own Win32 driver on Windows) so you can build and debug the
+interface without hardware.
 
 - `lvgl/` – LVGL as a git submodule
 - `lv_conf.h` – LVGL configuration (SDL2 by default)
 - `configs/` – the configurations the LVGL Editor turns into `lv_conf.h`
 - `Kconfig` – LVGL's Kconfig plus the UI resolution, read by the LVGL Editor
 - `ui/` – export your UI from the LVGL Editor here
-- `src/` – C++ application, display/input setup, snow globe, and throughput instrument views
+- `src/` – C++ application, LLM speedometer, Basalt metrics providers, Radar 360 support, and snow-globe view
 - `.vscode/` – build, run and debug configuration
 
-## Get the project
+## Get this fork
+
+This is a personal fork focused on the LLM speedometer. Clone it with:
 
 ```bash
-git clone --recursive https://github.com/lvgl/lv_port_pc_vscode
+git clone --recursive https://github.com/mikkomehtonen/lv_port_pc_vscode.git
 ```
 
 If you cloned without `--recursive`, run `git submodule update --init`.
@@ -94,7 +102,7 @@ When you create a project with the LVGL Pro Editor, you pick a configuration and
 options, and the Editor overwrites `lv_conf.h` with them:
 
 - [`configs/sdl2.defconfig`](configs/sdl2.defconfig): SDL2 window. The default
-  `lv_conf.h` uses RGB565 and partial rendering for the snow globe.
+  `lv_conf.h` uses RGB565 and partial rendering for the instrument and snow-globe views.
 - [`configs/windows.defconfig`](configs/windows.defconfig): LVGL's Win32 driver,
   Windows only.
 - [`configs/fragments/`](configs/fragments/): the options (logging, monitors,
@@ -103,7 +111,7 @@ options, and the Editor overwrites `lv_conf.h` with them:
 The window size is `UI_HOR_RES` × `UI_VER_RES`. The Editor writes them into
 `lv_conf.h` from the resolution you pick. Without them,
 [`src/hal.h`](src/hal.h) uses 360 × 360. Set `UI_ROUND` to `1` for the circular
-snow-globe framebuffer and, on Linux/X11, a circular SDL window.
+display framebuffer and, on Linux/X11, a circular SDL window.
 
 ### Use the Win32 driver
 
@@ -120,21 +128,9 @@ only takes effect together with `LV_USE_OS`.
 
 ## Application views
 
-The application opens on the LLM inference speedometer described below. A
-medium-length press switches to the snow-globe view: a procedural Christmas scene
-with a cozy cabin, snowy pines, a night sky, and 64 independently moving
-snowflakes. The landscape fills the circular display and uses the physical
-bezel as its frame. A short mouse click, **Space**, or **Enter** starts a
-10-second storm with up to 640 snowflakes, bottom-up lift, and independent
-turbulent trajectories. The storm gradually settles back into gentle snowfall;
-repeated clicks prolong it. There are no visible controls or debug overlays.
-
-The animation timer targets 30 FPS (33 ms). Two RGB565 frame buffers and all snow
-state are allocated during initialization; the animation tick does not allocate.
-`platform_alloc()` places the large buffers in PSRAM on ESP32-S3 ports and uses
-the desktop heap in the simulator. The simulator forwards mouse, **Space**, and
-**Enter** input to the same button state machine used by ESPHome firmware's
-GPIO38 input.
+The application opens on the **LLM inference speedometer**, the main view of
+this project. A medium-length press switches to the snow-globe view, a fun
+Christmas addition described below.
 
 Release before **1 second** for the existing short-press action, or release after
 **1 second but before 3 seconds** to switch between views. Holding for **3 seconds**
@@ -145,6 +141,8 @@ consumed so their releases do not trigger another action. A short press in the
 snow globe still starts or extends its storm. Short presses in the speedometer
 are reserved for future use. Switching views destroys the inactive view's timer,
 image, and framebuffers before creating the other view.
+
+### LLM inference speedometer
 
 The speedometer shows decode throughput on a damped analog needle (0–500 tok/s,
 one decimal) and prefill throughput on a segmented cyan outer arc (0–10,000
@@ -210,6 +208,8 @@ asynchronous hostname resolution. ESP-IDF and WinHTTP apply remaining deadlines
 between synchronous backend operations; those platform calls remain
 best-effort and need on-target validation.
 
+### Radar 360 firmware
+
 The ESPHome configuration is in [`firmware/radar-360.yaml`](firmware/radar-360.yaml).
 ESPHome owns LVGL initialization, the MIPI SPI display, input, and the main loop;
 the shared C++ application, snow-globe, speedometer, and selectable providers are
@@ -272,6 +272,23 @@ resolution, absolute header/body deadlines, and cancellation. The ESP32 copies t
 checked-in instrument asset into PSRAM just as it does for
 the snow globe; the static scene renderer is not called in firmware builds.
 
+### Snow-globe Christmas view
+
+The snow globe is a fun Christmas addition: a procedural scene with a cozy
+cabin, snowy pines, a night sky, and 64 independently moving snowflakes. The
+landscape fills the circular display and uses the physical bezel as its frame.
+A short mouse click, **Space**, or **Enter** starts a 10-second storm with up to
+640 snowflakes, bottom-up lift, and independent turbulent trajectories. The
+storm gradually settles back into gentle snowfall; repeated clicks prolong it.
+There are no visible controls or debug overlays.
+
+The animation timer targets 30 FPS (33 ms). Two RGB565 frame buffers and all snow
+state are allocated during initialization; the animation tick does not allocate.
+`platform_alloc()` places the large buffers in PSRAM on ESP32-S3 ports and uses
+the desktop heap in the simulator. The simulator forwards mouse, **Space**, and
+**Enter** input to the same button state machine used by ESPHome firmware's
+GPIO38 input.
+
 ## Using your LVGL Editor UI
 
 Export C code from the LVGL Editor into the [`ui/`](ui/) folder. Its library is
@@ -285,4 +302,4 @@ load one of your screens in place of the speedometer startup. See
 - LVGL documentation: [https://lvgl.io/docs/open](https://lvgl.io/docs/open)
 - LVGL Pro documentation: [https://lvgl.io/docs/pro](https://lvgl.io/docs/pro)
 - LVGL forum: [https://forum.lvgl.io](https://forum.lvgl.io)
-- Issues: [https://github.com/lvgl/lv_port_pc_vscode/issues](https://github.com/lvgl/lv_port_pc_vscode/issues)
+- Issues: [https://github.com/mikkomehtonen/lv_port_pc_vscode/issues](https://github.com/mikkomehtonen/lv_port_pc_vscode/issues)
