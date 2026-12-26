@@ -250,6 +250,112 @@ Set `metrics_provider` to `simulated` to retain the deterministic workload.
 The checked-in address is an example for the current lab network and should be
 replaced with the actual Basalt server address before deployment.
 
+#### Flash partition layout
+
+The original Radar360 factory layout contains two 5 MiB OTA application
+partitions and a 5.875 MiB storage partition that is no longer needed by this
+firmware. The custom layout in [`firmware/partitions.csv`](firmware/partitions.csv)
+is selected by `partitions: partitions.csv` in
+[`firmware/radar-360.yaml`](firmware/radar-360.yaml). It preserves the original
+NVS, OTA metadata and PHY initialization partitions, as well as the first
+application partition's starting address:
+
+| Partition | Offset | Size |
+| --- | --- | --- |
+| `nvs` | `0x9000` | `0x6000` |
+| `otadata` | `0xF000` | `0x2000` |
+| `phy_init` | `0x11000` | `0x1000` |
+| `ota_0` | `0x20000` | `0x7F0000` |
+| `ota_1` | `0x810000` | `0x7F0000` |
+
+The two OTA application partitions are equally sized at `0x7F0000` (7.9375
+MiB), and `ota_1` starts immediately after `ota_0`. Removing the storage
+partition increases the maximum firmware size from 5 MiB to 7.9375 MiB, an
+increase of approximately 59%. Any contents in the original storage partition
+become unavailable after migration.
+
+#### One-time OTA partition migration
+
+Devices still using the factory partition layout must migrate once. This
+procedure was successfully performed on physical Radar360 hardware using
+ESPHome 2026.12.2. It is only required once per device; subsequent firmware
+updates use normal OTA.
+
+> **Warning:** Interrupting power during a partition table update may render
+> the device unbootable and require USB recovery. Keep the device connected to
+> a stable power supply throughout the update.
+
+Run the Docker commands from the repository root. They use the same ESPHome
+image, configuration mount and device address as the existing build scripts;
+replace `radar21en.local` if the device has a different address.
+
+1. Temporarily reduce the firmware if necessary so it fits in the factory
+   layout's 5 MiB application partition. Add `allow_partition_access: true` to
+   the ESPHome OTA platform:
+
+   ```yaml
+   ota:
+     - platform: esphome
+       allow_partition_access: true
+       encryption:
+   ```
+
+   Build and install the firmware with normal OTA using the same commands as
+   `scripts/build.sh` and `scripts/upload.sh`:
+
+   ```bash
+   docker run --rm -it \
+       -v "$PWD:/config" \
+       ghcr.io/esphome/esphome:2026.12.2 \
+       compile firmware/radar-360.yaml
+   ```
+
+   ```bash
+   docker run --rm -it \
+       --net=host \
+       -v "$PWD:/config" \
+       ghcr.io/esphome/esphome:2026.12.2 \
+       upload firmware/radar-360.yaml --device radar21en.local
+   ```
+
+2. Connect to the device logs and inspect the actual partition table and
+   running application partition:
+
+   ```bash
+   docker run --rm -it \
+       --net=host \
+       -v "$PWD:/config" \
+       ghcr.io/esphome/esphome:2026.12.2 \
+       logs firmware/radar-360.yaml --device radar21en.local
+   ```
+
+3. If necessary, perform another normal OTA firmware update with the `upload`
+   command from step 1 to switch the running application to `ota_0`.
+
+4. Verify in the logs that the running application is located at `0x20000`.
+
+5. Restore the desired firmware and confirm that `esp32:` contains
+   `partitions: partitions.csv`, then compile with the custom partition table
+   using the `compile` command from step 1.
+
+6. Upload the compiled partition table over OTA:
+
+   ```bash
+   docker run --rm -it \
+       --net=host \
+       -v "$PWD:/config" \
+       ghcr.io/esphome/esphome:2026.12.2 \
+       upload --partition-table firmware/radar-360.yaml --device radar21en.local
+   ```
+
+7. Wait for the device to reboot successfully. Reconnect to the logs with the
+   command from step 2 and verify that the new partition table matches the
+   layout above.
+
+8. Remove `allow_partition_access: true` from the OTA configuration and build
+   and install the desired firmware using normal OTA with the commands from
+   step 1.
+
 ### Embedded ESP32 background
 
 On the ESP32, creating the snow-globe view copies the checked-in
