@@ -44,3 +44,29 @@
 - Compile-only verification must not run `./scripts/upload.sh` (which uploads to `radar21en.local`) or flash firmware.
 - Treat `firmware/radar-360.yaml` as the hardware contract: preserve rotation `90`, display initialization and GPIOs, Wi-Fi/encrypted API/OTA, captive portal, and safe mode. Keep `LV_INV_BUF_SIZE=320`; the default 32 slots can turn calm partial redraws into full-screen refreshes.
 - Do not edit `firmware/secrets.yaml` or `orig/`; they contain credentials and stock firmware artifacts. An ESPHome compile does not validate physical display, button, PSRAM, or network behavior.
+
+## Embedded graphics and performance constraints
+
+The Radar360 targets an ESP32-S3 with limited CPU performance and internal RAM. Successful execution in the desktop simulator does not guarantee successful execution on the physical device.
+
+Follow these rules when implementing new display modes:
+
+- Generate complex static backgrounds, decorative elements, textures and sprite atlases at build time.
+- Reuse the existing graphics asset generation infrastructure.
+- Do not generate complex graphical assets during view creation or device startup.
+- Restrict runtime rendering to elements that actually change or animate.
+- Avoid large temporary allocations and expensive per-pixel calculations on the embedded target.
+- Minimize display invalidation areas.
+- Aim for smooth 30 FPS animation on the physical device.
+- Suspend animations and unnecessary processing when a view is hidden or night mode is active.
+- Inspect existing display modes for established rendering and lifecycle patterns before implementing new ones.
+
+### Lessons learned
+
+Runtime generation of complex graphical assets has previously caused problems on the physical Radar360, even when the same implementation worked correctly in the desktop simulator.
+
+Moving background generation to build time resolved the original snow globe initialization problem.
+
+Build-time asset generation should therefore be the default architectural choice for new graphically complex display modes.
+
+Do not reduce visual quality unnecessarily to meet hardware constraints. Prefer moving computationally expensive work from runtime to build time.
