@@ -78,10 +78,10 @@ void SimulatedMetricsProvider::apply_scenario_sample()
         sample_ = MetricsSample{250.0f, 0.0f, false};
         break;
     case Scenario::Prefill:
-        sample_ = MetricsSample{0.0f, 12000.0f, false};
+        sample_ = MetricsSample{0.0f, kMaxPrefillTokS * 0.60f, false};
         break;
     case Scenario::Both:
-        sample_ = MetricsSample{250.0f, 12000.0f, false};
+        sample_ = MetricsSample{250.0f, kMaxPrefillTokS * 0.60f, false};
         break;
     case Scenario::Maximum:
         sample_ = MetricsSample{kMaxDecodeTokS, kMaxPrefillTokS, false};
@@ -224,13 +224,15 @@ void SimulatedMetricsProvider::start_both()
 void SimulatedMetricsProvider::begin_prefill()
 {
     prefill_remaining_ = random_range(0.25f, 0.85f);
-    prefill_level_ = random_range(700.0f, 13500.0f);
+    /* Preserve the original workload proportions while keeping natural
+     * prefill readings within the configured gauge range. */
+    prefill_level_ = random_range(700.0f, kMaxPrefillTokS * 0.675f);
     prefill_noise_ = 0.0f;
     prefill_peak_remaining_ = 0.0f;
     prefill_peak_level_ = 0.0f;
     if(random_unit() < 0.12f) {
         prefill_peak_remaining_ = random_range(0.20f, 0.65f);
-        prefill_peak_level_ = random_range(17500.0f, kMaxPrefillTokS);
+        prefill_peak_level_ = random_range(kMaxPrefillTokS * 0.875f, kMaxPrefillTokS);
     }
 }
 

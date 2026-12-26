@@ -345,8 +345,8 @@ void test_numeric_update_leaves_unchanged_well_untouched()
 void test_digital_readings_exceed_scale_maximums()
 {
     TestProvider provider;
-    /* Both rates exceed their gauge scale maximums (500 / 20000 tok/s). */
-    provider.sample = {750.0f, 45000.0f};
+    /* Both rates exceed their gauge scale maximums (500 / 10000 tok/s). */
+    provider.sample = {750.0f, 11000.0f};
     Fixture fixture(provider);
     SpeedometerMode & mode = fixture.mode;
     mode.startup_active_ = false;
@@ -365,7 +365,7 @@ void test_digital_readings_exceed_scale_maximums()
     mode.render_numbers();
     expect(mode.drawn_decode_tenths_ == 7500,
            "decode digits were clamped to the gauge scale");
-    expect(mode.drawn_prefill_value_ == 45000,
+    expect(mode.drawn_prefill_value_ == 11000,
            "prefill digits were clamped to the gauge scale");
 
     /* The stored peak retains the measured rate, while its marker is drawn
@@ -380,10 +380,10 @@ void test_digital_readings_exceed_scale_maximums()
            "peak marker was not drawn at the clamped gauge position");
 
     /* In-range readings keep displaying and animating exactly as before. */
-    provider.sample = {250.0f, 12000.0f};
+    provider.sample = {250.0f, 6000.0f};
     for(int i = 0; i < 240; ++i) mode.advance();
     mode.render_numbers();
-    expect(mode.drawn_decode_tenths_ == 2500 && mode.drawn_prefill_value_ == 12000,
+    expect(mode.drawn_decode_tenths_ == 2500 && mode.drawn_prefill_value_ == 6000,
            "in-range digital readings changed");
     expect(std::fabs(mode.needle_value_ - 250.0f) < 0.5f,
            "in-range needle animation changed");

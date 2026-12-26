@@ -48,8 +48,9 @@ void expect_natural_range(const MetricsSample & sample)
            "natural sample contains a non-finite rate");
     expect(sample.decode_tok_s >= 0.0f && sample.decode_tok_s <= 500.0f,
            "natural decode rate is outside 0..500");
-    expect(sample.prefill_tok_s >= 0.0f && sample.prefill_tok_s <= 20000.0f,
-           "natural prefill rate is outside 0..20000");
+    expect(sample.prefill_tok_s >= 0.0f &&
+           sample.prefill_tok_s <= RADAR360_PREFILL_MAX_TOK_S,
+           "natural prefill rate is outside the configured range");
     if(sample.decode_tok_s > 0.0f)
         expect(sample.decode_tok_s >= 100.0f, "active decode rate is too low");
     if(sample.prefill_tok_s > 0.0f)
@@ -69,9 +70,12 @@ void test_scenario_forcing_and_reset()
     const ScenarioCase cases[] = {
         {SimulatedMetricsProvider::Scenario::Idle, 0.0f, 0.0f, false},
         {SimulatedMetricsProvider::Scenario::Decode, 250.0f, 0.0f, false},
-        {SimulatedMetricsProvider::Scenario::Prefill, 0.0f, 12000.0f, false},
-        {SimulatedMetricsProvider::Scenario::Both, 250.0f, 12000.0f, false},
-        {SimulatedMetricsProvider::Scenario::Maximum, 500.0f, 20000.0f, false},
+        {SimulatedMetricsProvider::Scenario::Prefill, 0.0f,
+         RADAR360_PREFILL_MAX_TOK_S * 0.60f, false},
+        {SimulatedMetricsProvider::Scenario::Both, 250.0f,
+         RADAR360_PREFILL_MAX_TOK_S * 0.60f, false},
+        {SimulatedMetricsProvider::Scenario::Maximum, 500.0f,
+         static_cast<float>(RADAR360_PREFILL_MAX_TOK_S), false},
         {SimulatedMetricsProvider::Scenario::Thinking, 250.0f, 0.0f, true},
     };
 
@@ -142,7 +146,8 @@ void test_natural_workload_through_interface()
         saw_overlap = saw_overlap ||
                       (sample.decode_tok_s > 0.0f && sample.prefill_tok_s > 0.0f);
         saw_decode_peak = saw_decode_peak || sample.decode_tok_s > 450.0f;
-        saw_prefill_peak = saw_prefill_peak || sample.prefill_tok_s > 18000.0f;
+        saw_prefill_peak = saw_prefill_peak ||
+                           sample.prefill_tok_s > RADAR360_PREFILL_MAX_TOK_S * 0.90f;
         saw_thinking = saw_thinking || sample.thinking;
         saw_answering = saw_answering || (sample.decode_tok_s > 0.0f && !sample.thinking);
 

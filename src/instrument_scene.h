@@ -169,7 +169,7 @@ void draw_instrument_decode_value(uint16_t * frame,
  * kInstrumentPrefillMaxDisplayValue ("999999") limits the digits so they fit
  * the well. The exact prefill well is restored before drawing. Digits are
  * centred at x=180, start at y=274, and use 5x7 glyphs at scale 3 (maximum
- * default 20000 width 87). The prefill label is at y=264 and its scale-2
+ * default 10000 width 87). The prefill label is at y=264 and its scale-2
  * tok/s unit is at y=300. */
 void draw_instrument_prefill_value(uint16_t * frame,
                                    const uint16_t * background,

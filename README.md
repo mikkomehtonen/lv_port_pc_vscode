@@ -147,7 +147,7 @@ are reserved for future use. Switching views destroys the inactive view's timer,
 image, and framebuffers before creating the other view.
 
 The speedometer shows decode throughput on a damped analog needle (0–500 tok/s,
-one decimal) and prefill throughput on a segmented cyan outer arc (0–20,000
+one decimal) and prefill throughput on a segmented cyan outer arc (0–10,000
 tok/s, integer). It includes a startup self-test and a persistent orange peak-decode
 marker that briefly brightens when a new record is reached. The ranges are
 compile-time constants (override `RADAR360_DECODE_MAX_TOK_S` and
