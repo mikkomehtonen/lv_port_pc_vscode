@@ -923,8 +923,18 @@ void BasaltMetricsState::publish(const BasaltSlotsReading & slots,
     const float fresh_candidate =
         std::max(live_fresh ? live_prefill : 0.0f, completed_prefill);
     if(fresh_candidate > 0.0f) {
-        const float retained = valid_ ? current_prefill(now_ms) : 0.0f;
-        sample_.prefill_tok_s = std::max(retained, fresh_candidate);
+        /* A live-only update during an active read is the current throughput,
+         * not a peak to retain. Replace the previous target so decreases reach
+         * the display too. Completed measurements keep their existing
+         * aggregation, and unchanged live figures after prefill must not extend
+         * the hold. */
+        if(any_prefilling && live_fresh && completed_prefill == 0.0f) {
+            sample_.prefill_tok_s = fresh_candidate;
+        }
+        else {
+            const float retained = valid_ ? current_prefill(now_ms) : 0.0f;
+            sample_.prefill_tok_s = std::max(retained, fresh_candidate);
+        }
         prefill_until_ms_ = now_ms + kPrefillHoldMs;
     }
     else if(!valid_) {

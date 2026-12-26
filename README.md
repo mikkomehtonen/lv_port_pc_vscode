@@ -211,13 +211,15 @@ section — the mean over newly read tokens, excluding the cached prefix — plu
 completed-request measurements from uncached prompt tokens and `prompt_ms`.
 The `/slots` `prefill_done` counter is deliberately not used for rates: it
 counts the whole prompt position including the cached prefix, so deriving a
-rate from it overstates prefill throughput by the cache-reuse ratio. A
-measured prefill peak is held briefly and then fades to zero. Only a fresh
-measurement re-arms the hold — a slot still prefilling, a changed live
-figure, or a completed request not seen before — because Basalt keeps
+rate from it overstates prefill throughput by the cache-reuse ratio. During
+an active prefill, live-only updates follow the latest valid mean in either
+direction; completed measurements retain their existing aggregation. After
+prefill ends, the current measurement is held briefly and then fades to zero.
+Only a fresh measurement re-arms the hold — a slot still prefilling, a changed
+live figure, or a completed request not seen before — because Basalt keeps
 reporting the previous live figure while the request decodes, and repeated
-polls of that stale figure must not pin the indicator at the peak. Snapshot
-freshness is derived from the poll interval and two bounded HTTP request
+polls of that stale figure must not extend the hold. Snapshot freshness is
+derived from the poll interval and two bounded HTTP request
 timeouts, with scheduling margin. The sample's thinking flag is the OR of any
 per-slot `phase: "thinking"` and the `/metrics` `live.phase` fallback; it clears
 with invalid, failed, or stale snapshots and requires no additional requests.

@@ -89,9 +89,12 @@ public:
     void set_stale_timeout(std::uint64_t timeout_ms);
     /* Publish one poll cycle. Decode comes from /slots; the live prefill rate
      * is the server-reported /metrics figure; completed requests contribute
-     * their uncached-prompt measurement once. A prefill peak is held briefly
-     * and then fades to zero. Only a fresh measurement re-arms the hold: a
-     * slot that is still prefilling, a changed live figure, or an unseen
+     * their uncached-prompt measurement once. During an active prefill,
+     * live-only updates replace the current target in either direction;
+     * completed measurements retain their existing aggregation. After prefill
+     * ends, the current measurement is held briefly and then fades to zero.
+     * Only a fresh measurement re-arms the hold: a slot that is still
+     * prefilling, a changed live figure, or an unseen
      * completed request. Basalt keeps reporting the last live figure while
      * the request decodes, so repeating an unchanged figure must not extend
      * the hold indefinitely. */

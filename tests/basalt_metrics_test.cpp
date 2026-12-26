@@ -408,6 +408,45 @@ void test_stale_live_prefill_expires_and_fades()
            "a single live peak did not expire after hold plus fade");
 }
 
+void test_continuous_prefill_tracks_rate_decreases()
+{
+    BasaltMetricsState state;
+    const BasaltSlotsReading prefilling = prefilling_slot();
+    constexpr float rates[] = {5000.0f, 8000.0f, 12000.0f, 9000.0f, 6000.0f, 10000.0f};
+
+    /* Every poll belongs to the same active prefill. In particular, the
+     * decreases must replace the previous target without a state transition. */
+    for(std::size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+        const std::uint64_t now = static_cast<std::uint64_t>(i) * 500;
+        state.publish(prefilling, nullptr, 0, live_prefill(rates[i]), now);
+        expect_near(state.sample(now).prefill_tok_s, rates[i], 0.001f,
+                    "active prefill target did not follow the latest throughput");
+    }
+}
+
+void test_active_prefill_preserves_completed_peak_aggregation()
+{
+    BasaltMetricsState state;
+    const BasaltSlotsReading prefilling = prefilling_slot();
+    BasaltRequestMeasurement baseline = request(40, 100.0f);
+    state.publish(prefilling, &baseline, 1, live_prefill(1000.0), 0);
+    expect_near(state.sample(0).prefill_tok_s, 1000.0f, 0.001f,
+                "the active live baseline was not published");
+
+    BasaltRequestMeasurement completed = request(41, 2000.0f);
+    state.publish(prefilling, &completed, 1, live_prefill(900.0), 500);
+    expect_near(state.sample(500).prefill_tok_s, 2000.0f, 0.001f,
+                "a completed prefill measurement was lost during active prefill");
+
+    /* A new completed measurement below the retained peak must retain the
+     * existing completed-measurement aggregation rather than taking the new
+     * live-only replacement path. */
+    BasaltRequestMeasurement lower_completed = request(42, 1500.0f);
+    state.publish(prefilling, &lower_completed, 1, live_prefill(800.0), 1000);
+    expect_near(state.sample(1000).prefill_tok_s, 2000.0f, 0.001f,
+                "mixed active polling changed completed peak aggregation");
+}
+
 void test_active_prefill_refresh_and_completion_expiry()
 {
     /* While a slot is prefilling, the same mean between chunk updates is
@@ -418,20 +457,20 @@ void test_active_prefill_refresh_and_completion_expiry()
     BasaltSlotsReading idle;
     state.publish(prefilling, nullptr, 0, live_prefill(4000.0), 0);
     state.publish(prefilling, nullptr, 0, live_prefill(3000.0), 500);
-    expect_near(state.sample(500).prefill_tok_s, 4000.0f, 0.001f,
-                "a lower live figure replaced the held peak during prefill");
+    expect_near(state.sample(500).prefill_tok_s, 3000.0f, 0.001f,
+                "a lower live figure did not replace the active prefill target");
     for(std::uint64_t now = 1000; now <= 2000; now += 500)
         state.publish(prefilling, nullptr, 0, live_prefill(3000.0), now);
-    expect_near(state.sample(2000).prefill_tok_s, 4000.0f, 0.001f,
-                "unchanged live figure during prefill did not keep the peak");
-    expect_near(state.sample(3199).prefill_tok_s, 4000.0f, 0.001f,
+    expect_near(state.sample(2000).prefill_tok_s, 3000.0f, 0.001f,
+                "unchanged live figure during prefill changed the current target");
+    expect_near(state.sample(3199).prefill_tok_s, 3000.0f, 0.001f,
                 "active prefill did not extend the hold to its last update");
     for(std::uint64_t now = 2500; now <= 4000; now += 500)
         state.publish(idle, nullptr, 0, live_prefill(3000.0), now);
-    expect_near(state.sample(3200).prefill_tok_s, 4000.0f, 0.001f,
+    expect_near(state.sample(3200).prefill_tok_s, 3000.0f, 0.001f,
                 "the hold ended before the fade after prefill completed");
-    expect_near(state.sample(3500).prefill_tok_s, 2000.0f, 0.001f,
-                "the peak did not fade after prefill completed");
+    expect_near(state.sample(3500).prefill_tok_s, 1500.0f, 0.001f,
+                "the current prefill target did not fade after completion");
     expect(state.sample(3800).prefill_tok_s == 0.0f,
            "stale live repeats kept the peak after prefill completed");
     expect(state.sample(5000).prefill_tok_s == 0.0f,
@@ -680,6 +719,8 @@ int main()
         test_history_transitions_and_hold();
         test_decode_prefill_concurrency_and_live_rate();
         test_stale_live_prefill_expires_and_fades();
+        test_continuous_prefill_tracks_rate_decreases();
+        test_active_prefill_preserves_completed_peak_aggregation();
         test_active_prefill_refresh_and_completion_expiry();
         test_consecutive_prefill_operations();
         test_concurrent_prefill_decode_and_thinking();
