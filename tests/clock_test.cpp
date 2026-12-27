@@ -128,22 +128,14 @@ uint64_t frame_hash(const winter::ClockMode & clock)
 
 std::vector<uint32_t> reference_gear_angles_for_frame(uint32_t frame)
 {
-    /* Golden meshing phases for the fixed gear layout. These are deliberately
-     * independent of ClockMode::gear_offsets_. */
-    static constexpr uint32_t offsets[winter::kClockGearCount] = {
-        0, 49046, 38124, 16622, 42388, 64374, 0, 29443};
-    const uint32_t movement = frame * winter::kClockFullTurn /
-                              winter::kClockGearAnimationFrames;
+    // Initial orientations and signed poses per turn for this layout,
+    // independent of the runtime gear train and generated strip periods.
+    static constexpr uint32_t zero[] = {0, 49046, 38124, 16622, 4264, 47752, 0, 29443};
+    static constexpr int32_t periods[] = {180, -108, -108, -72, 108, 72, 238, -182};
     std::vector<uint32_t> angles(winter::kClockGearCount);
     for(int32_t i = 0; i < winter::kClockGearCount; ++i) {
-        const winter::ClockGearSpec & spec = winter::kClockGearSpecs[i];
-        if(spec.parent < 0) {
-            angles[i] = i == 6 ? (movement * 3u) / 4u : movement;
-            continue;
-        }
-        const winter::ClockGearSpec & parent = winter::kClockGearSpecs[spec.parent];
-        const uint32_t rotated = (angles[spec.parent] * parent.teeth) / spec.teeth;
-        angles[i] = (offsets[i] - rotated) & (winter::kClockFullTurn - 1);
+        const int64_t rotation = static_cast<int64_t>(frame) * winter::kClockFullTurn / periods[i];
+        angles[i] = (zero[i] + rotation) & (winter::kClockFullTurn - 1);
     }
     return angles;
 }
@@ -382,17 +374,34 @@ void test_sprite_damage()
 
 void test_gear_ratios()
 {
-    using winter::ClockMode;
-    const uint32_t first = ClockMode::linked_gear_angle(1000, 50, 30, 1234);
-    const uint32_t second = ClockMode::linked_gear_angle(3000, 50, 30, 1234);
-    const int32_t delta = signed_turn_difference(first, second);
-    expect(delta == -3333 || delta == -3334,
-           "meshing gear did not use the inverse tooth-count ratio");
-
-    const uint32_t equal_first = ClockMode::linked_gear_angle(1000, 20, 20, 500);
-    const uint32_t equal_second = ClockMode::linked_gear_angle(2000, 20, 20, 500);
-    expect(signed_turn_difference(equal_first, equal_second) == -1000,
-           "equal-tooth meshing gears do not rotate in opposite directions");
+    int32_t zero[winter::kClockGearCount]{};
+    winter::clock_gear_phases(zero);
+    uint32_t previous[winter::kClockGearCount]{};
+    winter::clock_gear_angles(winter::kClockGearAnimationFrames - 1, zero, previous);
+    // Exercise the joint wrap, every wheel's wrap and the old 12-second seam.
+    for(uint32_t frame = 0; frame <= 540; ++frame) {
+        uint32_t next[winter::kClockGearCount]{};
+        winter::clock_gear_angles(frame, zero, next);
+        int32_t delta[winter::kClockGearCount]{};
+        for(int i = 0; i < winter::kClockGearCount; ++i) {
+            const auto & gear = winter::kClockGearSpecs[i];
+            constexpr int32_t turn = winter::kClockFullTurn;
+            delta[i] = static_cast<int32_t>(next[i]) - static_cast<int32_t>(previous[i]);
+            if(delta[i] > turn / 2) delta[i] -= turn;
+            if(delta[i] < -turn / 2) delta[i] += turn;
+            expect(std::abs(delta[i]) <= turn / 72 + 1, "gear jumped by more than five degrees");
+            if(gear.parent < 0) {
+                expect(delta[i] > 0, "drive reversed or stopped");
+            }
+            else {
+                const auto & parent = winter::kClockGearSpecs[gear.parent];
+                const int32_t slip = delta[i] * gear.teeth + delta[gear.parent] * parent.teeth;
+                expect(std::abs(slip) < gear.teeth + parent.teeth,
+                       "meshing gears lost their inverse tooth-count ratio");
+            }
+            previous[i] = next[i];
+        }
+    }
 }
 
 void test_animation_timing()
@@ -456,9 +465,9 @@ void test_render_and_suspension()
     expect(timer_count(&clock) == 1, "clock timer was not registered exactly once");
 
     const uint32_t ticks_before = clock.tick_count_;
-    const uint32_t movement_before = clock.movement_angle_;
+    const uint32_t movement_before = clock.movement_step_;
     advance_timers();
-    expect(clock.tick_count_ > ticks_before && clock.movement_angle_ != movement_before,
+    expect(clock.tick_count_ > ticks_before && clock.movement_step_ != movement_before,
            "visible clock mechanism did not animate");
     const uint64_t animated_hash = frame_hash(clock);
     const std::vector<uint32_t> animated_gear_angles = reference_gear_angles(clock);
@@ -470,10 +479,10 @@ void test_render_and_suspension()
            "night suspension retained the previous performance window");
     expect(lv_timer_get_paused(clock.timer_), "night suspension did not pause the timer");
     const uint32_t suspended_ticks = clock.tick_count_;
-    const uint32_t suspended_movement = clock.movement_angle_;
+    const uint32_t suspended_movement = clock.movement_step_;
     advance_timers();
     expect(clock.tick_count_ == suspended_ticks &&
-           clock.movement_angle_ == suspended_movement && frame_hash(clock) == animated_hash,
+           clock.movement_step_ == suspended_movement && frame_hash(clock) == animated_hash,
            "suspended clock continued rendering or animating");
 
     clock.set_suspended(false);
@@ -481,7 +490,7 @@ void test_render_and_suspension()
            "wake-up retained the suspended performance window");
     expect(!lv_timer_get_paused(clock.timer_), "wake-up did not resume the timer");
     advance_timers();
-    expect(clock.tick_count_ > suspended_ticks && clock.movement_angle_ != suspended_movement,
+    expect(clock.tick_count_ > suspended_ticks && clock.movement_step_ != suspended_movement,
            "clock did not resume after wake-up");
 
     clock.destroy();
@@ -521,8 +530,6 @@ void test_localized_rendering()
     std::copy_n(clock.rendered_hand_areas_, 3, cached_hand_areas);
     const winter::ClockHandAngles cached_hand_angles = clock.rendered_hand_angles_;
     clock.movement_step_ = (clock.movement_step_ + 2) % winter::kClockGearAnimationTicks;
-    clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
-                            winter::kClockGearAnimationTicks;
     clock.hand_angles_ = cached_hand_angles;
     clock.compose_local_frame(clock.default_gear_delta_source());
     for(int32_t i = 0; i < 3; ++i) {
@@ -667,8 +674,6 @@ void test_diagnostic_before_first_frame()
 
     winter::ClockMode clock;
     clock.movement_step_ = 200;
-    clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
-                            winter::kClockGearAnimationTicks;
     clock.set_diagnostic_mode(winter::ClockMode::DiagnosticMode::RefreshOnly);
     swapped_observation = &clock;
     swapped_flush_valid = true;
@@ -806,8 +811,6 @@ void test_diagnostic_recreate()
         winter::ClockMode::DiagnosticMode::StaticOnly};
     for(winter::ClockMode::DiagnosticMode mode : modes) {
         clock.movement_step_ = 200;
-        clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
-                                winter::kClockGearAnimationTicks;
         clock.set_diagnostic_mode(mode);
         clock.destroy();
         expect(clock.rendered_gear_frame_ == -1,
@@ -860,14 +863,11 @@ void test_skipped_gear_poses()
     lv_timer_handler();
     expect(!clock.frame_pending_, "initial skipped-pose frame remained pending");
 
-    /* Jump forwards, backwards through the cyclic strip, and across its wrap.
-     * Every intermediate generated delta must be applied before the final
-     * procedural reference is compared. */
-    const uint32_t targets[] = {1, 7, 7, 179, 0, 42, 43, 179, 3};
+    // Skip across individual gear, overlap and joint cycle boundaries.
+    const uint32_t targets[] = {1, 7, 7, 179, 180, 183, 237, 241, 3093, 3096,
+                                winter::kClockGearAnimationFrames - 1, 0, 3};
     for(uint32_t target : targets) {
         clock.movement_step_ = (target * 2) % winter::kClockGearAnimationTicks;
-        clock.movement_angle_ = clock.movement_step_ * winter::kClockFullTurn /
-                                winter::kClockGearAnimationTicks;
         clock.render_frame();
         expect(!clock.force_redraw_, "a skipped gear pose requested a full redraw");
         const std::vector<uint32_t> angles = reference_gear_angles_for_frame(target);
@@ -905,7 +905,7 @@ void test_malformed_gear_delta_fallback()
      * request a procedural redraw, and recover on the following render. */
     std::vector<uint32_t> offsets(winter::kClockGearFrameOffsets,
                                   winter::kClockGearFrameOffsets +
-                                      winter::kClockGearAnimationFrames + 1);
+                                      winter::kClockGearDeltaBlockCount + 1);
     const uint32_t truncated_word_count = 32;
     const uint32_t original_first = offsets[1];
     expect(original_first + truncated_word_count < offsets[2],
@@ -953,22 +953,31 @@ void test_gear_delta_assets()
     lv_timer_pause(clock.timer_);
     expect(winter::kClockGearDeltaPaletteCount <= 2048,
            "gear delta palette exceeds its packed index range");
-    for(uint32_t i = 0; i < winter::kClockGearAnimationFrames; ++i) {
+    for(uint32_t i = 0; i < winter::kClockGearDeltaBlockCount; ++i) {
         expect(winter::kClockGearFrameOffsets[i] < winter::kClockGearFrameOffsets[i + 1] &&
                    winter::kClockGearFrameOffsets[i + 1] <= winter::kClockGearDeltaWordCount,
                "gear delta frame offsets are not monotonic");
     }
-    expect(winter::kClockGearFrameOffsets[winter::kClockGearAnimationFrames] ==
+    expect(winter::kClockGearFrameOffsets[winter::kClockGearDeltaBlockCount] ==
                winter::kClockGearDeltaWordCount,
            "gear delta final offset does not match the asset size");
 
-    /* Start at pose zero and decode every transition, including the wrap from
-     * pose 179 back to pose zero. Each result is compared with a fresh
-     * procedural render rather than with another decoded frame. */
-    for(uint32_t step = 1; step <= winter::kClockGearAnimationFrames; ++step) {
-        const uint32_t target = step % winter::kClockGearAnimationFrames;
+    uint32_t longest = 0;
+    uint32_t blocks = 0;
+    for(std::size_t i = 0; i < winter::kClockGearStripCount; ++i) {
+        const uint32_t period = winter::kClockGearStripPeriods[i];
+        expect(period > 0 && winter::kClockGearAnimationFrames % period == 0,
+               "gear strip would jump at the joint wrap");
+        longest = std::max(longest, period);
+        blocks += period;
+    }
+    expect(blocks == winter::kClockGearDeltaBlockCount, "gear strip length mismatch");
+
+    // One pass through the longest strip covers every block and every wrap.
+    for(uint32_t target = 1; target <= longest; ++target) {
         clock.reset_dirty();
-        expect(clock.apply_gear_delta(target), "generated gear delta could not be decoded");
+        expect(clock.apply_gear_delta(target, clock.default_gear_delta_source()),
+               "generated gear delta could not be decoded");
         clock.rendered_gear_frame_ = static_cast<int32_t>(target);
         const std::vector<uint32_t> angles = reference_gear_angles_for_frame(target);
         const std::vector<uint16_t> expected =
@@ -1037,17 +1046,17 @@ void test_inactive_clock()
     expect(!clock.created_, "inactive clock was created at startup");
     expect(application.switch_view() && application.switch_view() && clock.created_,
            "could not select the clock as the third mode");
-    const uint32_t phase = clock.movement_angle_;
+    const uint32_t phase = clock.movement_step_;
     const uint32_t ticks = clock.tick_count_;
     expect(application.switch_view(), "could not leave the clock view");
     expect(!clock.created_ && timer_count(&clock) == 0,
            "inactive clock retained its timer or framebuffer");
     advance_timers();
-    expect(clock.movement_angle_ == phase && clock.tick_count_ == ticks,
+    expect(clock.movement_step_ == phase && clock.tick_count_ == ticks,
            "inactive clock advanced its mechanism");
     expect(application.switch_view() && application.switch_view() && clock.created_,
            "could not return to the clock view");
-    expect(clock.movement_angle_ == phase, "returning to the clock reset its mechanism phase");
+    expect(clock.movement_step_ == phase, "returning to the clock reset its mechanism phase");
     application.destroy();
     lv_display_delete(display);
     lv_deinit();

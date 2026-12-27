@@ -557,12 +557,9 @@ SpriteParams balance_params()
 
 } /* namespace */
 
-void clock_gear_phases(int32_t * zero_angles, int32_t * offsets)
+void clock_gear_phases(int32_t * zero_angles)
 {
-    for(int32_t i = 0; i < kClockGearCount; ++i) {
-        zero_angles[i] = 0;
-        offsets[i] = 0;
-    }
+    std::fill_n(zero_angles, kClockGearCount, 0);
     for(int32_t i = 0; i < kClockGearCount; ++i) {
         const ClockGearSpec & spec = kClockGearSpecs[i];
         if(spec.parent < 0) continue;
@@ -580,25 +577,20 @@ void clock_gear_phases(int32_t * zero_angles, int32_t * offsets)
             kClockFullTurn / 2 / spec.teeth;
         zero_angles[i] = static_cast<int32_t>(static_cast<uint32_t>(driven_zero) &
                                                (kClockFullTurn - 1));
-        const int32_t parent_ratio = static_cast<int32_t>(
-            (static_cast<int64_t>(parent_zero) * parent.teeth) / spec.teeth);
-        offsets[i] = static_cast<int32_t>(static_cast<uint32_t>(zero_angles[i] + parent_ratio) &
-                                           (kClockFullTurn - 1));
     }
 }
 
-void clock_gear_angles(uint32_t movement_angle, const int32_t * offsets, uint32_t * angles)
+void clock_gear_angles(uint32_t frame, const int32_t * zero_angles, uint32_t * angles)
 {
+    // A wrapped parent angle loses the number of turns already made. Use
+    // the common pose counter and wrap only after selecting each gear's phase.
+    bool reverse[kClockGearCount]{};
     for(int32_t i = 0; i < kClockGearCount; ++i) {
-        const ClockGearSpec & spec = kClockGearSpecs[i];
-        if(spec.parent < 0) {
-            angles[i] = i == 6 ? (movement_angle * 3u) / 4u : movement_angle;
-        }
-        else {
-            const ClockGearSpec & parent = kClockGearSpecs[spec.parent];
-            const uint32_t rotated = (angles[spec.parent] * parent.teeth) / spec.teeth;
-            angles[i] = (static_cast<uint32_t>(offsets[i]) - rotated) & (kClockFullTurn - 1);
-        }
+        const int32_t parent = kClockGearSpecs[i].parent;
+        reverse[i] = parent >= 0 && !reverse[parent];
+        const uint32_t period = kClockGearPeriods[i];
+        const uint32_t rotation = (frame % period) * kClockFullTurn / period;
+        angles[i] = (zero_angles[i] + (reverse[i] ? -rotation : rotation)) & (kClockFullTurn - 1);
     }
 }
 

@@ -10,7 +10,8 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
-#include <set>
+#include <map>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,7 @@ constexpr std::size_t kPaletteIndexBits = 11;
 constexpr std::size_t kMaxPaletteSize = 1u << kPaletteIndexBits;
 
 struct GearDeltaAsset {
+    std::vector<uint16_t> periods;
     std::vector<uint32_t> frame_offsets;
     std::vector<uint16_t> words;
     std::vector<uint16_t> palette;
@@ -154,6 +156,10 @@ std::string make_source(const std::vector<uint16_t> & background,
               "                  kClockOverlayOperationCount,\n"
               "              \"Clock overlay operation asset size mismatch\");\n\n";
 
+    write_u16_array(output, "kClockGearStripPeriods", delta.periods);
+    output << "extern const std::size_t kClockGearStripCount = " << delta.periods.size() << ";\n"
+           << "extern const std::size_t kClockGearDeltaBlockCount = "
+           << delta.frame_offsets.size() - 1 << ";\n\n";
     output << "extern const uint32_t kClockGearFrameOffsets["
            << delta.frame_offsets.size() << "] = {\n";
     output << std::hex;
@@ -212,55 +218,53 @@ GearDeltaAsset make_gear_delta(const std::vector<uint16_t> & background,
                                                 winter::kClockSineCount) * 32767.0);
     }
     int32_t zero_angles[winter::kClockGearCount]{};
-    int32_t gear_offsets[winter::kClockGearCount]{};
-    winter::clock_gear_phases(zero_angles, gear_offsets);
+    winter::clock_gear_phases(zero_angles);
 
-    std::vector<std::vector<uint16_t>> frames;
-    frames.reserve(winter::kClockGearAnimationFrames);
-    for(uint32_t frame_index = 0; frame_index < winter::kClockGearAnimationFrames; ++frame_index) {
-        const uint32_t tick = frame_index * 2;
-        const uint32_t movement = tick * winter::kClockFullTurn /
-                                  winter::kClockGearAnimationTicks;
+    // Record the exact footprint of each gear over one revolution. An
+    // opaque silhouette includes even partially transparent tooth edges.
+    // Only pixels reached by multiple gears need their longer joint period.
+    std::vector<uint32_t> periods(kPixelCount, 1);
+    for(int32_t i = 0; i < winter::kClockGearCount; ++i) {
+        const auto & spec = winter::kClockGearSpecs[i];
+        auto silhouette = gears[i];
+        std::vector<uint32_t> pixels(silhouette.width * silhouette.height);
+        for(std::size_t p = 0; p < pixels.size(); ++p)
+            pixels[p] = (silhouette.pixels[p] >> 24) ? 0xffffffffu : 0;
+        silhouette.pixels = pixels.data();
+        std::vector<uint16_t> footprint(kPixelCount, 0);
+        const uint32_t period = winter::kClockGearPeriods[i];
+        for(uint32_t pose = 0; pose < period; ++pose) {
+            uint32_t angles[winter::kClockGearCount]{};
+            winter::clock_gear_angles(pose, zero_angles, angles);
+            winter::clock_draw_sprite(footprint.data(), silhouette, spec.x, spec.y,
+                                      static_cast<int32_t>(angles[i]), sine);
+        }
+        for(std::size_t p = 0; p < kPixelCount; ++p)
+            if(footprint[p]) periods[p] = std::lcm(periods[p], period);
+    }
+    std::map<uint32_t, std::vector<std::size_t>> strips;
+    for(std::size_t p = 0; p < kPixelCount; ++p)
+        if(periods[p] > 1) strips[periods[p]].push_back(p);
+
+    const auto render = [&](uint32_t pose, std::vector<uint16_t> & frame) {
+        frame = background;
         uint32_t angles[winter::kClockGearCount]{};
-        winter::clock_gear_angles(movement, gear_offsets, angles);
-        std::vector<uint16_t> frame = background;
+        winter::clock_gear_angles(pose, zero_angles, angles);
         for(int32_t i = 0; i < winter::kClockGearCount; ++i) {
             const winter::ClockGearSpec & spec = winter::kClockGearSpecs[i];
             winter::clock_draw_sprite(frame.data(), gears[i], spec.x, spec.y,
                                       static_cast<int32_t>(angles[i]), sine);
         }
-        frames.push_back(std::move(frame));
-    }
-
-    std::set<uint16_t> palette_set;
-    for(uint32_t target = 0; target < winter::kClockGearAnimationFrames; ++target) {
-        const std::vector<uint16_t> & previous = frames[(target + winter::kClockGearAnimationFrames - 1) %
-                                                        winter::kClockGearAnimationFrames];
-        const std::vector<uint16_t> & next = frames[target];
-        for(std::size_t i = 0; i < kPixelCount; ++i) {
-            if(previous[i] != next[i]) palette_set.insert(next[i]);
-        }
-    }
-    if(palette_set.size() > kMaxPaletteSize) {
-        throw std::runtime_error("Clock gear palette exceeds 11 bits: " +
-                                 std::to_string(palette_set.size()));
-    }
+    };
 
     GearDeltaAsset result;
-    result.palette.assign(palette_set.begin(), palette_set.end());
     std::array<int32_t, 65536> color_indices;
     color_indices.fill(-1);
-    for(std::size_t i = 0; i < result.palette.size(); ++i)
-        color_indices[result.palette[i]] = static_cast<int32_t>(i);
-
-    result.frame_offsets.assign(winter::kClockGearAnimationFrames + 1, 0);
-    for(uint32_t target = 0; target < winter::kClockGearAnimationFrames; ++target) {
-        result.frame_offsets[target] = static_cast<uint32_t>(result.words.size());
-        const std::vector<uint16_t> & previous = frames[(target + winter::kClockGearAnimationFrames - 1) %
-                                                        winter::kClockGearAnimationFrames];
-        const std::vector<uint16_t> & next = frames[target];
+    std::vector<uint16_t> previous, next;
+    const auto append_delta = [&](const std::vector<std::size_t> & pixels) {
+        result.frame_offsets.push_back(static_cast<uint32_t>(result.words.size()));
         std::vector<uint16_t> masks(kTileCount, 0);
-        for(std::size_t i = 0; i < kPixelCount; ++i) {
+        for(std::size_t i : pixels) {
             if(previous[i] == next[i]) continue;
             const int32_t x = static_cast<int32_t>(i % winter::kClockWidth);
             const int32_t y = static_cast<int32_t>(i / winter::kClockWidth);
@@ -287,15 +291,31 @@ GearDeltaAsset make_gear_delta(const std::vector<uint16_t> & background,
                 if((mask & (1u << bit)) == 0) continue;
                 const int32_t x = tile_x * winter::kClockDamageCellSize + bit % 4;
                 const int32_t y = tile_y * winter::kClockDamageCellSize + bit / 4;
-                const int32_t index = color_indices[next[y * winter::kClockWidth + x]];
-                if(index < 0) throw std::runtime_error("Missing clock gear palette entry");
+                const uint16_t color = next[y * winter::kClockWidth + x];
+                int32_t & index = color_indices[color];
+                if(index < 0) {
+                    if(result.palette.size() >= kMaxPaletteSize)
+                        throw std::runtime_error("Clock gear palette exceeds 11 bits");
+                    index = static_cast<int32_t>(result.palette.size());
+                    result.palette.push_back(color);
+                }
                 indices.push_back(static_cast<uint16_t>(index));
             }
             append_packed_indices(result.words, indices);
         }
+    };
+
+    for(const auto & [period, pixels] : strips) {
+        if(period > 65535) throw std::runtime_error("Clock gear strip period exceeds 16 bits");
+        result.periods.push_back(static_cast<uint16_t>(period));
+        render(period - 1, previous);
+        for(uint32_t pose = 0; pose < period; ++pose) {
+            render(pose, next);
+            append_delta(pixels);
+            previous.swap(next);
+        }
     }
-    result.frame_offsets[winter::kClockGearAnimationFrames] =
-        static_cast<uint32_t>(result.words.size());
+    result.frame_offsets.push_back(static_cast<uint32_t>(result.words.size()));
     return result;
 }
 

@@ -137,10 +137,9 @@ private:
 
     int16_t sine_[kClockSineCount]{};
     bool sine_ready_ = false;
-    uint32_t movement_angle_ = 0;
     uint32_t movement_step_ = 0;
     uint32_t balance_phase_ = 0;
-    int32_t gear_offsets_[kClockGearCount]{};
+    int32_t gear_zero_angles_[kClockGearCount]{};
     int32_t balance_angle_ = 0;
     ClockTime time_{};
     bool time_valid_ = false;
@@ -190,14 +189,13 @@ private:
     bool initialize_sprites();
     bool build_overlay_pixels();
     void initialize_sine();
-    void initialize_gear_phases();
     void update_time();
     void compute_balance_angle();
     void render_frame();
     void compose_full_frame();
     void compose_local_frame(const GearDeltaSource & source);
-    bool apply_gear_delta(uint32_t target_frame);
     bool apply_gear_delta(uint32_t target_frame, const GearDeltaSource & source);
+    bool decode_gear_block(uint32_t block, const GearDeltaSource & source);
     uint32_t target_gear_frame() const;
     void restore_damage();
     void redraw_damage();
@@ -216,8 +214,6 @@ private:
     static bool read_system_time(ClockTime & time);
     static ClockHandAngles calculate_hand_angles(int hour, int minute,
                                                   uint32_t millisecond);
-    static uint32_t linked_gear_angle(uint32_t parent_angle, uint8_t parent_teeth,
-                                      uint8_t teeth, int32_t offset);
 };
 
 } /* namespace winter */

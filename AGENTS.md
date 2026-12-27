@@ -32,6 +32,7 @@
 
 ## ESP32 firmware
 
+- In shared C++ code, account for integer type differences between the desktop and ESP32-S3 toolchains. On Xtensa, `uint32_t` can be `unsigned long` while `0u` is `unsigned int`. A lambda returning both fails return type deduction even when both types are 32 bits wide. Specify the return type explicitly (e.g. `[]() -> uint32_t`) or use typed literals such as `uint32_t{0}`. Check for the same mismatch in template calls such as `std::min` and `std::max`.
 - Docker is not available in this environment, so the helper scripts in `scripts/` (`build.sh`, `upload.sh`, and `logs.sh`) cannot be used. Do not install Docker automatically.
 - When the environment-specific paths below are available, use the existing ESPHome `2026.12.2` installation and its local caches for a compile-only build of the ESP32-S3 firmware from the repository root:
   ```sh

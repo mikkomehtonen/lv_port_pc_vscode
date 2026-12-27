@@ -175,13 +175,18 @@ local IANA timezone, for example `Europe/Helsinki`, or POSIX timezone string,
 for example `EST5EDT,M3.2.0,M11.1.0`, before compiling. Until SNTP provides a
 valid epoch, the hands remain at twelve while the mechanism runs.
 
-The clock targets 30 FPS with two RGB565 framebuffers. Its dial, transparent
-rotating sprites, and sparse fixed foreground overlay are generated read-only
-flash assets; only the two large framebuffers use `platform_alloc()` and thus
-PSRAM on ESP32-S3. Each frame composites the moving elements into a scratch
-buffer and copies only changed pixels to the LVGL frame. The animation loop
-does not allocate. Inactive views release their timers and rendering resources,
-and night mode pauses the clock without catching up its mechanism phase.
+The clock targets 30 FPS with two RGB565 framebuffers in PSRAM on ESP32-S3.
+The gears advance at 15 poses per second. Each gear completes a revolution
+in a whole number of poses determined by its tooth count and drive speed.
+The asset generator groups pixels by their repeat period. Where teeth overlap,
+the period covers complete turns of both gears. This keeps the gears moving
+continuously across the end of each animation strip.
+
+The clock applies the generated changes to the dial and gear buffer, then
+recomposes damaged regions of the displayed frame with the balance wheel,
+overlays and hands. The animation loop does not allocate. Inactive views
+release their timers and rendering resources, and night mode pauses the
+clock without catching up its mechanism phase.
 
 ### Basalt metrics
 
@@ -388,17 +393,19 @@ cmake --build build --target generate_instrument_background
 cmake --build build --target check_instrument_background
 ```
 
-The clock uses the same checked-in asset convention for its dial, sprite atlas,
-and foreground overlay in `src/clock_assets.cpp`. After changing the clock
-artwork or RGB565 packing, regenerate and verify all three with:
+The clock stores its dial, sprite atlas, foreground overlay and gear animation
+in `src/clock_assets.cpp`. After changing the artwork, gear periods or RGB565
+packing, regenerate the assets and run the clock checks.
 
 ```bash
 cmake --build build --target generate_clock_assets
 cmake --build build --target check_clock_assets
+cmake --build build --target check_clock
 ```
 
 `check_clock_assets` compares the generated source with a fresh procedural
-render, including every sprite and overlay pixel.
+render. `check_clock` verifies gear motion across wrap points and compares
+decoded frames with the procedural renderer.
 
 Run the deterministic provider and state-transition checks with:
 

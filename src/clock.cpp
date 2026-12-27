@@ -103,7 +103,7 @@ bool ClockMode::create(lv_obj_t * parent)
     diagnostic_static_done_ = false;
     reset_performance_window();
     initialize_sine();
-    initialize_gear_phases();
+    clock_gear_phases(gear_zero_angles_);
     if(!initialize_scene()) {
         destroy();
         return false;
@@ -217,12 +217,6 @@ void ClockMode::initialize_sine()
     sine_ready_ = true;
 }
 
-void ClockMode::initialize_gear_phases()
-{
-    int32_t zero_angles[kClockGearCount]{};
-    clock_gear_phases(zero_angles, gear_offsets_);
-}
-
 void ClockMode::destroy()
 {
     if(display_ != nullptr) {
@@ -293,13 +287,6 @@ ClockHandAngles ClockMode::calculate_hand_angles(int hour, int minute,
     return angles;
 }
 
-uint32_t ClockMode::linked_gear_angle(uint32_t parent_angle, uint8_t parent_teeth,
-                                      uint8_t teeth, int32_t offset)
-{
-    const uint32_t rotated = (parent_angle * parent_teeth) / teeth;
-    return (static_cast<uint32_t>(offset) - rotated) & (kClockFullTurn - 1);
-}
-
 void ClockMode::compute_balance_angle()
 {
     const int32_t phase = static_cast<int32_t>(balance_phase_ >> 5) & (kClockSineCount - 1);
@@ -312,8 +299,7 @@ void ClockMode::compose_full_frame()
     /* Keep the mechanical layer separate from the moving details. Full
      * redraws remain procedural so any pose can be recovered after a stall. */
     const uint32_t gear_frame = target_gear_frame();
-    const uint32_t gear_movement = gear_frame * kClockFullTurn / kClockGearAnimationFrames;
-    clock_gear_angles(gear_movement, gear_offsets_, rendered_gear_angles_);
+    clock_gear_angles(gear_frame, gear_zero_angles_, rendered_gear_angles_);
     std::memcpy(background_, kClockBackground, kFrameBytes);
     for(int32_t i = 0; i < kClockGearCount; ++i) {
         const ClockGearSpec & spec = kClockGearSpecs[i];
@@ -450,19 +436,13 @@ void ClockMode::redraw_damage()
 
 uint32_t ClockMode::target_gear_frame() const
 {
-    /* A recreated mode has no rendered pose yet. Seed it from the preserved
-     * mechanism phase instead of clamping the invalid sentinel to pose zero. */
-    if(rendered_gear_frame_ < 0)
-        return (movement_step_ / 2) % kClockGearAnimationFrames;
-    if(diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::HandsOnly) ||
-       diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::StaticOnly) ||
-       diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::RefreshOnly)) {
+    if(rendered_gear_frame_ >= 0 &&
+       (diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::HandsOnly) ||
+        diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::StaticOnly) ||
+        diagnostic_mode_ == static_cast<uint8_t>(DiagnosticMode::RefreshOnly))) {
         return static_cast<uint32_t>(rendered_gear_frame_);
     }
-    /* movement_step_ is the exact 360-step source phase. Deriving the pose
-     * from movement_angle_ would truncate early enough to lag every other
-     * generated pose (for example, step 2 would still select pose 0). */
-    return (movement_step_ / 2) % kClockGearAnimationFrames;
+    return movement_step_ / 2;
 }
 
 ClockMode::GearDeltaSource ClockMode::default_gear_delta_source()
@@ -472,17 +452,32 @@ ClockMode::GearDeltaSource ClockMode::default_gear_delta_source()
                            kClockGearDeltaPaletteCount};
 }
 
-bool ClockMode::apply_gear_delta(uint32_t target_frame)
-{
-    return apply_gear_delta(target_frame, default_gear_delta_source());
-}
-
 bool ClockMode::apply_gear_delta(uint32_t target_frame, const GearDeltaSource & source)
 {
-    if(target_frame >= kClockGearAnimationFrames || source.frame_offsets == nullptr ||
-       source.data == nullptr || source.palette == nullptr) return false;
-    const uint32_t first_word = source.frame_offsets[target_frame];
-    const uint32_t last_word = source.frame_offsets[target_frame + 1];
+    if(rendered_gear_frame_ < 0 || target_frame >= kClockGearAnimationFrames ||
+       source.frame_offsets == nullptr || source.data == nullptr || source.palette == nullptr)
+        return false;
+
+    // Strips own disjoint pixels. Advance each from the last displayed
+    // pose, skipping whole revolutions even after a long pause.
+    uint32_t base = 0;
+    for(std::size_t i = 0; i < kClockGearStripCount; ++i) {
+        const uint32_t period = kClockGearStripPeriods[i];
+        uint32_t pose = static_cast<uint32_t>(rendered_gear_frame_) % period;
+        const uint32_t target = target_frame % period;
+        while(pose != target) {
+            if(++pose == period) pose = 0;
+            if(!decode_gear_block(base + pose, source)) return false;
+        }
+        base += period;
+    }
+    return true;
+}
+
+bool ClockMode::decode_gear_block(uint32_t block, const GearDeltaSource & source)
+{
+    const uint32_t first_word = source.frame_offsets[block];
+    const uint32_t last_word = source.frame_offsets[block + 1];
     if(first_word >= source.word_count || last_word <= first_word ||
        last_word > source.word_count)
         return false;
@@ -551,18 +546,13 @@ void ClockMode::compose_local_frame(const GearDeltaSource & source)
      * Balance and hands retain independent phase/angle-based updates. */
     const uint32_t target_frame = target_gear_frame();
     if(target_frame != static_cast<uint32_t>(rendered_gear_frame_)) {
-        uint32_t current_frame = static_cast<uint32_t>(rendered_gear_frame_);
-        do {
-            current_frame = (current_frame + 1) % kClockGearAnimationFrames;
-            if(!apply_gear_delta(current_frame, source)) {
-                force_redraw_ = true;
-                performance_.composition_us += clock_monotonic_us() - stage_started_us;
-                return;
-            }
-        } while(current_frame != target_frame);
+        if(!apply_gear_delta(target_frame, source)) {
+            force_redraw_ = true;
+            performance_.composition_us += clock_monotonic_us() - stage_started_us;
+            return;
+        }
         rendered_gear_frame_ = static_cast<int32_t>(target_frame);
-        const uint32_t gear_movement = target_frame * kClockFullTurn / kClockGearAnimationFrames;
-        clock_gear_angles(gear_movement, gear_offsets_, rendered_gear_angles_);
+        clock_gear_angles(target_frame, gear_zero_angles_, rendered_gear_angles_);
     }
 
     const bool animate_hands =
@@ -997,11 +987,7 @@ void ClockMode::advance_timer(uint32_t elapsed_ms)
     timer_remainder_us_ += clamped_ms * 1000u;
     uint32_t steps = 0;
     while(timer_remainder_us_ >= kAnimationStepUs) {
-        /* Use an exact 360-step mechanical cycle. The previous truncated
-         * increment accumulated a small phase error and prevented a short,
-         * repeatable build-time animation strip. */
-        movement_step_ = (movement_step_ + 1) % kClockGearAnimationTicks;
-        movement_angle_ = movement_step_ * kClockFullTurn / kClockGearAnimationTicks;
+        if(++movement_step_ == kClockGearAnimationTicks) movement_step_ = 0;
         balance_phase_ = (balance_phase_ + kBalanceStep) & (kClockFullTurn - 1);
         timer_remainder_us_ -= kAnimationStepUs;
         ++steps;

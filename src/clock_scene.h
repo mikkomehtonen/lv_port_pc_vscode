@@ -1,8 +1,10 @@
 #ifndef WINTER_CLOCK_SCENE_H
 #define WINTER_CLOCK_SCENE_H
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 
 #include "scene.h"
 
@@ -16,8 +18,6 @@ constexpr int32_t kClockMovementRadius = 128;
 constexpr int32_t kClockAngleBits = 16;
 constexpr uint32_t kClockFullTurn = 1u << kClockAngleBits;
 constexpr int32_t kClockSineCount = 2048;
-constexpr uint32_t kClockGearAnimationFrames = 180;
-constexpr uint32_t kClockGearAnimationTicks = kClockGearAnimationFrames * 2;
 
 /* Runtime redraws are clipped to these small, disjoint tiles. The mask is one
  * byte per tile; it is metadata, not another framebuffer. */
@@ -32,22 +32,53 @@ struct ClockGearSpec {
     uint8_t teeth;
     int8_t parent;
     uint8_t finish;
+    uint16_t drive_period = 0; /* Poses per turn for a train root. */
 };
 
 /* Pitch radius equals the tooth count. Consequently adjacent centres are one
  * pitch-radius sum apart and use the same module throughout each train. */
 static constexpr ClockGearSpec kClockGearSpecs[] = {
-    {170, 160, 50, -1, 0}, /* main brass wheel */
+    {170, 160, 50, -1, 0, 180}, /* main brass wheel */
     {106, 112, 30,  0, 2}, /* left steel pinion */
     {218,  96, 30,  0, 1}, /* upper bronze wheel */
     {212, 216, 20,  0, 2}, /* lower steel pinion */
     {254, 144, 30,  2, 1}, /* far-right bronze wheel */
     {236, 248, 20,  3, 0}, /* bottom brass pinion */
-    {112, 232, 34, -1, 1}, /* independent lower-left bronze wheel */
+    {112, 232, 34, -1, 1, 238}, /* independent lower-left bronze wheel */
     {160, 268, 26,  6, 2}, /* lower-left steel pinion */
 };
 constexpr int32_t kClockGearCount =
     static_cast<int32_t>(sizeof(kClockGearSpecs) / sizeof(kClockGearSpecs[0]));
+
+/* Each gear has a whole number of 15 Hz poses per revolution. The lower
+ * train uses seven poses per tooth (238 and 182 per turn), the closest
+ * integral mesh to its former 240-pose drive. */
+constexpr auto kClockGearPeriods = [] {
+    std::array<uint32_t, kClockGearCount> periods{};
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        const auto & gear = kClockGearSpecs[i];
+        periods[i] = gear.parent < 0 ? gear.drive_period :
+            periods[gear.parent] * gear.teeth / kClockGearSpecs[gear.parent].teeth;
+    }
+    return periods;
+}();
+
+// Only the counter spans the entire cycle. The asset stores shorter
+// strips for pixels that repeat sooner.
+constexpr uint32_t kClockGearAnimationFrames = []() -> uint32_t {
+    uint32_t period = 1;
+    for(int32_t i = 0; i < kClockGearCount; ++i) {
+        const auto & gear = kClockGearSpecs[i];
+        if(gear.parent >= 0 && kClockGearPeriods[i] * kClockGearSpecs[gear.parent].teeth !=
+                               kClockGearPeriods[gear.parent] * gear.teeth)
+            return 0u;
+        period = std::lcm(period, kClockGearPeriods[i]);
+    }
+    return period;
+}();
+static_assert(kClockGearAnimationFrames > 0, "Gear ratios must give whole pose counts");
+constexpr uint32_t kClockGearAnimationTicks = kClockGearAnimationFrames * 2;
+
 constexpr int32_t kClockBalanceX = 274;
 constexpr int32_t kClockBalanceY = 202;
 constexpr int32_t kClockBalanceRadius = 28;
@@ -94,8 +125,8 @@ bool clock_build_sprites(uint32_t * storage, ClockSprite * gears, ClockSprite * 
 
 /* Shared mechanical phases keep procedural renders and generated animation
  * frames on exactly the same gear train. */
-void clock_gear_phases(int32_t * zero_angles, int32_t * offsets);
-void clock_gear_angles(uint32_t movement_angle, const int32_t * offsets, uint32_t * angles);
+void clock_gear_phases(int32_t * zero_angles);
+void clock_gear_angles(uint32_t frame, const int32_t * zero_angles, uint32_t * angles);
 
 /* Draw a rotated sprite with nearest-neighbour sampling. The sine table has
  * 2048 Q15 entries and angles use a 65536-unit full turn. */

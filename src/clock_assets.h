@@ -23,11 +23,14 @@ extern const std::size_t kClockOverlayCount;
 extern const uint32_t kClockOverlayOperations[];
 extern const std::size_t kClockOverlayOperationCount;
 
-/* A cyclic strip of sparse 4x4-tile deltas between the 180 procedural gear
- * poses. Block N transforms pose N-1 into pose N (block 0 closes the loop).
- * Each tile stores a 16-bit change mask followed by 11-bit palette indices,
- * packed into 16-bit words. Offsets are word offsets into kClockGearDeltaData. */
-extern const uint32_t kClockGearFrameOffsets[kClockGearAnimationFrames + 1];
+/* Disjoint pixel sets repeat at different periods. Each strip has one
+ * block per pose, including the last-to-first transition at block zero.
+ * Offsets count 16-bit words. Each 4x4 tile stores a 16-bit change mask
+ * followed by packed 11-bit palette indices. */
+extern const uint16_t kClockGearStripPeriods[];
+extern const std::size_t kClockGearStripCount;
+extern const uint32_t kClockGearFrameOffsets[];
+extern const std::size_t kClockGearDeltaBlockCount;
 extern const uint16_t kClockGearDeltaData[];
 extern const std::size_t kClockGearDeltaWordCount;
 extern const uint16_t kClockGearDeltaPalette[];
